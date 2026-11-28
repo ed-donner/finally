@@ -10,8 +10,6 @@ This is the capstone project for an agentic AI coding course. It is built entire
 
 ## 2. User Experience
 
-
-
 ### First Launch
 
 The user runs a single Docker command (or a provided start script). A browser opens to `http://localhost:8000`. No login, no signup. They immediately see:
@@ -20,8 +18,6 @@ The user runs a single Docker command (or a provided start script). A browser op
 - $10,000 in virtual cash
 - A dark, data-rich trading terminal aesthetic
 - An AI chat panel ready to assist
-
-
 
 ### What the User Can Do
 
@@ -34,8 +30,6 @@ The user runs a single Docker command (or a provided start script). A browser op
 - **Chat with the AI assistant** — ask about their portfolio, get analysis, and have the AI execute trades and manage the watchlist through natural language
 - **Manage the watchlist** — add/remove tickers manually or via the AI chat
 
-
-
 ### Visual Design
 
 - **Dark theme**: backgrounds around `#0d1117` or `#1a1a2e`, muted gray borders, no pure black
@@ -44,19 +38,13 @@ The user runs a single Docker command (or a provided start script). A browser op
 - **Professional, data-dense layout**: inspired by Bloomberg/trading terminals — every pixel earns its place
 - **Responsive but desktop-first**: optimized for wide screens, functional on tablet
 
-
-
 ### Color Scheme
 
 - Accent Yellow: `#ecad0a`
 - Blue Primary: `#209dd7`
 - Purple Secondary: `#753991` (submit buttons)
 
-
-
 ## 3. Architecture Overview
-
-
 
 ### Single Container, Single Port
 
@@ -79,13 +67,10 @@ The user runs a single Docker command (or a provided start script). A browser op
 - **Backend**: FastAPI (Python), managed as a `uv` project
 - **Database**: SQLite, single file at `db/finally.db`, volume-mounted for persistence
 - **Real-time data**: Server-Sent Events (SSE) — simpler than WebSockets, one-way server→client push, works everywhere
-- **AI integration**: Anthropic API (Claude Sonnet 5) via the official `anthropic` Python SDK, with structured outputs for trade execution
+- **AI integration**: Anthropic API (Claude Sonnet 5.5) via the official `anthropic` Python SDK, with structured outputs for trade execution
 - **Market data**: Environment-variable driven — simulator by default, real data via Massive API if key provided
 
-
-
 ### Why These Choices
-
 
 | Decision                | Rationale                                                                                     |
 | ----------------------- | --------------------------------------------------------------------------------------------- |
@@ -96,10 +81,7 @@ The user runs a single Docker command (or a provided start script). A browser op
 | uv for Python           | Fast, modern Python project management; reproducible lockfile; what students should learn     |
 | Market orders only      | Eliminates order book, limit order logic, partial fills — dramatically simpler portfolio math |
 
-
 ---
-
-
 
 ## 4. Directory Structure
 
@@ -125,8 +107,6 @@ finally/
 └── .gitignore
 ```
 
-
-
 ### Key Boundaries
 
 - `frontend/` is a self-contained Next.js project. It knows nothing about Python. It talks to the backend via `/api/*` endpoints and `/api/stream/*` SSE endpoints. Internal structure is up to the Frontend Engineer agent.
@@ -138,8 +118,6 @@ finally/
 - `scripts/` contains start/stop scripts that wrap Docker commands.
 
 ---
-
-
 
 ## 5. Environment Variables
 
@@ -155,8 +133,6 @@ MASSIVE_API_KEY=
 LLM_MOCK=false
 ```
 
-
-
 ### Behavior
 
 - If `MASSIVE_API_KEY` is set and non-empty → backend uses Massive REST API for market data
@@ -166,11 +142,7 @@ LLM_MOCK=false
 
 ---
 
-
-
 ## 6. Market Data
-
-
 
 ### Two Implementations, One Interface
 
@@ -185,17 +157,15 @@ Both the simulator and the Massive client implement the same abstract interface.
 - Starts from realistic seed prices (e.g., AAPL ~$190, GOOGL ~$175, etc.)
 - Runs as an in-process background task — no external dependencies
 
-
-
 ### Massive API (Optional)
 
 - REST API polling (not WebSocket) — simpler, works on all tiers
 - Polls for the union of all tracked tickers — the watchlist plus any ticker with an open position — on a configurable interval
-- Free tier (5 calls/min): poll every 15 seconds
-- Paid tiers: poll every 2-15 seconds depending on tier
+- Paid tiers (Starter and above): poll the multi-ticker snapshot every 2-15 seconds (default 15) — one request covers every tracked ticker; data is 15-min delayed or real-time depending on plan
+- Free tier (Basic, 5 calls/min): the snapshot endpoint is not available, so only end-of-day prices are possible — load the latest session's closes via the grouped daily endpoint (one call, whole market) and refresh hourly; prices do not move intraday in this mode
+- The backend detects the tier at startup (a 403 on the snapshot means free tier) and the header shows which mode is active
 - Parses REST response into the same format as the simulator
-
-
+- Details: `planning/MASSIVE_API.md` and `planning/MARKET_INTERFACE.md` §6
 
 ### Shared Price Cache
 
@@ -204,8 +174,6 @@ Both the simulator and the Massive client implement the same abstract interface.
 - SSE streams read from this cache and push updates to connected clients
 - This architecture supports future multi-user scenarios without changes to the data layer
 - The tracked-ticker set is `watchlist ∪ tickers with an open position` — not just the watchlist — so a position's current price and unrealized P&L stay computable even after its ticker is removed from the watchlist
-
-
 
 ### SSE Streaming
 
@@ -217,11 +185,7 @@ Both the simulator and the Massive client implement the same abstract interface.
 
 ---
 
-
-
 ## 7. Database
-
-
 
 ### SQLite with Lazy Initialization
 
@@ -230,8 +194,6 @@ The backend checks for the SQLite database on startup (or first request). If the
 - No separate migration step
 - No manual database setup
 - Fresh Docker volumes start with a clean, seeded database automatically
-
-
 
 ### Schema
 
@@ -284,10 +246,8 @@ All tables include a `user_id` column defaulting to `"default"`. This is hardcod
 - `user_id` TEXT (default: `"default"`)
 - `role` TEXT (`"user"` or `"assistant"`)
 - `content` TEXT
-- `actions` TEXT (JSON — trades executed, watchlist changes made; null for user messages)
+- `actions` TEXT (JSON — the execution result of each requested trade and watchlist change: success, failure with reason, or not attempted; null for user messages)
 - `created_at` TEXT (ISO timestamp)
-
-
 
 ### Default Seed Data
 
@@ -296,24 +256,15 @@ All tables include a `user_id` column defaulting to `"default"`. This is hardcod
 
 ---
 
-
-
 ## 8. API Endpoints
 
-
-
 ### Market Data
-
 
 | Method | Path                 | Description                      |
 | ------ | -------------------- | -------------------------------- |
 | GET    | `/api/stream/prices` | SSE stream of live price updates |
 
-
-
-
 ### Portfolio
-
 
 | Method | Path                     | Description                                                  |
 | ------ | ------------------------ | ------------------------------------------------------------ |
@@ -321,11 +272,7 @@ All tables include a `user_id` column defaulting to `"default"`. This is hardcod
 | POST   | `/api/portfolio/trade`   | Execute a trade: `{ticker, quantity, side}`                  |
 | GET    | `/api/portfolio/history` | Portfolio value snapshots over time (for P&L chart)          |
 
-
-
-
 ### Watchlist
-
 
 | Method | Path                      | Description                                  |
 | ------ | ------------------------- | -------------------------------------------- |
@@ -333,35 +280,24 @@ All tables include a `user_id` column defaulting to `"default"`. This is hardcod
 | POST   | `/api/watchlist`          | Add a ticker: `{ticker}`                     |
 | DELETE | `/api/watchlist/{ticker}` | Remove a ticker from the watchlist. If a position is still open in that ticker, it stays priced (see §6 tracked-ticker set) — removal is never blocked. |
 
-
-
-
 ### Chat
-
 
 | Method | Path        | Description                                                                            |
 | ------ | ----------- | --------------------------------------------------------------------------------------- |
 | GET    | `/api/chat` | Recent chat message history (used to repopulate the conversation panel on page load)    |
 | POST   | `/api/chat` | Send a message, receive complete JSON response (message + executed actions)             |
 
-
-
-
 ### System
-
 
 | Method | Path          | Description                          |
 | ------ | ------------- | ------------------------------------ |
 | GET    | `/api/health` | Health check (for Docker/deployment) |
 
-
 ---
-
-
 
 ## 9. LLM Integration
 
-When writing code to make calls to LLMs, use the official Anthropic Python SDK (`anthropic`) to call **Claude Sonnet 5** — the exact model ID is `claude-sonnet-5`. Do not use LiteLLM, OpenRouter, or Cerebras — an earlier version of this plan specified them along with a `cerebras-inference` skill; both the skill and that approach have been removed from this project. Structured Outputs should be used to interpret the results.
+When writing code to make calls to LLMs, use the official Anthropic Python SDK (`anthropic`) to call **Claude Sonnet 5.5** — the exact model ID is `claude-sonnet-5-5`. Do not use LiteLLM, OpenRouter, or Cerebras — an earlier version of this plan specified them along with a `cerebras-inference` skill; both the skill and that approach have been removed from this project. Structured Outputs should be used to interpret the results.
 
 There is an ANTHROPIC_API_KEY in the .env file in the project root. The SDK reads it from the environment automatically.
 
@@ -369,13 +305,13 @@ Implementation notes:
 
 - `uv add anthropic pydantic`
 - Construct the client once: `client = anthropic.Anthropic()`
-- Use structured outputs via `client.messages.parse(...)` with a Pydantic model for the response schema (`output_config={"format": ...}` is the underlying parameter — do not use the deprecated `output_format`)
-- Adaptive thinking is the only on-mode on Sonnet 5: pass `thinking={"type": "adaptive"}` if thinking is wanted. `budget_tokens` is rejected with a 400 on this model.
-- Assistant prefill is not supported on Sonnet 5 — control the response shape with structured outputs and the system prompt.
+- Use structured outputs via `client.messages.parse(..., output_format=ChatResponse)` with a Pydantic model for the response schema, and read `response.parsed_output`. (`output_format=<Pydantic model>` is the SDK helper argument and is fine; the deprecated form is passing a raw `output_format={...}` dict to `messages.create`, where `output_config={"format": ...}` is the replacement.)
+- Thinking: omit the `thinking` parameter (Sonnet 5.5 then runs adaptive thinking) and set `output_config={"effort": "low"}` to keep chat responses snappy. Do not send `thinking={"type": "disabled"}` or `budget_tokens` — both are rejected with a 400 on Sonnet 5.5. Do not send `temperature`/`top_p`/`top_k` either.
+- Assistant prefill is not supported on Sonnet 5.5 — control the response shape with structured outputs and the system prompt.
+- Check `response.stop_reason` before using the parsed output: `"refusal"` (a safety classifier declined) and `"max_tokens"` are treated the same as an API failure (see Auto-Execution below).
+- Use `anthropic.AsyncAnthropic()` and `await client.messages.parse(...)` inside the async chat route so the LLM call doesn't block the event loop (and with it the SSE streams).
 - Set a sensible `max_tokens` (~16000 for non-streaming requests); chat responses here are short, so non-streaming is fine.
 - Consult the `claude-api` skill for current SDK details rather than relying on recalled patterns.
-
-
 
 ### How It Works
 
@@ -384,13 +320,11 @@ When the user sends a chat message, the backend:
 1. Loads the user's current portfolio context (cash, positions with P&L, watchlist with live prices, total portfolio value)
 2. Loads the most recent conversation history from the `chat_messages` table (the last 20 messages, i.e. ~10 user/assistant turns)
 3. Constructs a prompt with a system message, portfolio context, conversation history, and the user's new message
-4. Calls Claude Sonnet 5 via the Anthropic SDK, requesting structured output
+4. Calls Claude Sonnet 5.5 via the Anthropic SDK, requesting structured output
 5. Parses the complete structured JSON response
-6. Auto-executes any trades or watchlist changes specified in the response
-7. Stores the message and executed actions in `chat_messages`
-8. Returns the complete JSON response to the frontend (no token-by-token streaming — responses are short enough that a loading indicator is sufficient)
-
-
+6. Auto-executes any trades or watchlist changes specified in the response, recording the result of each one (success, or failure with reason)
+7. Stores the user message and the assistant message, with its execution results as `actions`, in `chat_messages`
+8. Returns the complete JSON response (the LLM's `message` plus the execution results) to the frontend (no token-by-token streaming — responses are short enough that a loading indicator is sufficient)
 
 ### Structured Output Schema
 
@@ -412,8 +346,6 @@ The LLM is instructed to respond with JSON matching this schema:
 - `trades` (optional): Array of trades to auto-execute, in order. `quantity` may be fractional — e.g. "buy $500 of AAPL" is handled by the LLM computing `quantity = 500 / current_price` from the portfolio context already in its prompt, and the backend rounds executed quantities to 4 decimal places. Each trade goes through the same validation as manual trades (sufficient cash for buys, sufficient shares for sells). Trades execute sequentially in array order and **stop at the first failure** — a failed trade is reported in the response and any trades after it in the same array are not attempted.
 - `watchlist_changes` (optional): Array of watchlist modifications
 
-
-
 ### Auto-Execution
 
 Trades specified by the LLM execute automatically — no confirmation dialog. This is a deliberate design choice:
@@ -422,7 +354,7 @@ Trades specified by the LLM execute automatically — no confirmation dialog. Th
 - It creates an impressive, fluid demo experience
 - It demonstrates agentic AI capabilities — the core theme of the course
 
-If a trade fails validation (e.g., insufficient cash), the error is included in the chat response so the LLM can inform the user.
+The LLM's `message` is written *before* anything executes, so it cannot describe the outcome of its own actions, and there is no second LLM call. Instead, if a trade fails validation (e.g., insufficient cash), the backend reports it in the response's execution results (`actions`), and the frontend renders each result inline below the assistant message: a confirmation for successes, a clearly styled error with the reason for failures, and "not attempted" for trades skipped after a failure. The results are also saved in `chat_messages.actions`, and conversation history sent to the LLM includes them, so on the next turn the LLM knows what actually happened and can follow up.
 
 If the Anthropic API call itself fails (rate limit, timeout, or a response that doesn't parse against the structured output schema) after the SDK's built-in retries are exhausted, **no trades or watchlist changes execute** — the backend returns a graceful error message in the chat response instead of guessing at partial intent. The user's message and the error response are still saved to `chat_messages` so the conversation stays coherent on the next turn.
 
@@ -437,8 +369,6 @@ The LLM should be prompted as "FinAlly, an AI trading assistant" with instructio
 - Be concise and data-driven in responses
 - Always respond with valid structured JSON
 
-
-
 ### LLM Mock Mode
 
 When `LLM_MOCK=true`, the backend returns deterministic mock responses instead of calling the Anthropic API. This enables:
@@ -449,11 +379,7 @@ When `LLM_MOCK=true`, the backend returns deterministic mock responses instead o
 
 ---
 
-
-
 ## 10. Frontend Design
-
-
 
 ### Layout
 
@@ -465,10 +391,8 @@ The frontend is a single-page application with a dense, terminal-inspired layout
 - **P&L chart** — line chart showing total portfolio value over time, using data from `portfolio_snapshots`
 - **Positions table** — tabular view of all positions: ticker, quantity, avg cost, current price, unrealized P&L, % change
 - **Trade bar** — simple input area: ticker field, quantity field, buy button, sell button. Market orders, instant fill.
-- **AI chat panel** — docked/collapsible sidebar. On mount, fetches prior conversation via `GET /api/chat` so history survives a page reload. Message input, scrolling conversation history, loading indicator while waiting for LLM response. Trade executions and watchlist changes shown inline as confirmations.
+- **AI chat panel** — docked/collapsible sidebar. On mount, fetches prior conversation via `GET /api/chat` so history survives a page reload. Message input, scrolling conversation history, loading indicator while waiting for LLM response. Execution results shown inline below each assistant message: confirmations for successful trades and watchlist changes, errors (with reason) for failures.
 - **Header** — portfolio total value (updating live), connection status indicator, cash balance
-
-
 
 ### Technical Notes
 
@@ -480,16 +404,12 @@ The frontend is a single-page application with a dense, terminal-inspired layout
 
 ---
 
-
-
 ## 11. Docker & Deployment
-
-
 
 ### Multi-Stage Dockerfile
 
 ```
-Stage 1: Node 20 slim
+Stage 1: Node 22 slim (LTS)
   - Copy frontend/
   - npm install && npm run build (produces static export)
 
@@ -538,11 +458,7 @@ The container is designed to deploy to AWS App Runner, Render, or any container 
 
 ---
 
-
-
 ## 12. Testing Strategy
-
-
 
 ### Unit Tests (within `frontend/` and `backend/`)
 
@@ -561,8 +477,6 @@ The container is designed to deploy to AWS App Runner, Render, or any container 
 - Portfolio display calculations
 - Chat message rendering and loading state
 
-
-
 ### E2E Tests (in `test/`)
 
 **Infrastructure**: A separate `docker-compose.test.yml` in `test/` that spins up the app container plus a Playwright container. This keeps browser dependencies out of the production image.
@@ -578,4 +492,3 @@ The container is designed to deploy to AWS App Runner, Render, or any container 
 - Portfolio visualization: heatmap renders with correct colors, P&L chart has data points
 - AI chat (mocked): send a message, receive a response, trade execution appears inline
 - SSE resilience: disconnect and verify reconnection
-

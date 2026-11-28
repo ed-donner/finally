@@ -1,156 +1,169 @@
 # Market Data Interface — Unified Python API
 
-The single abstraction every part of FinAlly uses to get a stock price. One
-interface, two implementations: the **Massive REST poller** when
-`MASSIVE_API_KEY` is set, the **GBM simulator** otherwise. Nothing downstream —
-SSE, portfolio valuation, trade execution, the LLM's context builder — knows or
-cares which is running.
+FinAlly gets every stock price through this one abstraction. It has one
+interface and two implementations, and the factory picks one:
 
-Companion documents: `MASSIVE_API.md` (the upstream API this wraps),
-`MARKET_SIMULATOR.md` (how the simulator generates prices).
+- **`MASSIVE_API_KEY` set and non-empty** → `MassiveDataSource` (real data, REST polling)
+- **otherwise** → `SimulatorDataSource` (GBM simulation, `MARKET_SIMULATOR.md`)
 
-Implementation lives in `backend/app/market/`.
+Nothing downstream knows or cares which one is running. That covers SSE, the
+portfolio valuation, trade fills, and the LLM context builder.
+
+Companion docs: `MASSIVE_API.md` (the upstream API) and `MARKET_SIMULATOR.md`.
+The code lives in `backend/app/market/`. Most of it already exists. **§13 lists
+every change this design makes to the current code**, so it doubles as the
+implementation checklist.
 
 ---
 
-## 1. The shape of it
+## 1. Shape
 
 ```
                  create_market_data_source(cache)
                               │
-              MASSIVE_API_KEY set?  ──yes──►  MassiveDataSource
-                              │                (REST poll, 15s)
-                              no
-                              │
+             MASSIVE_API_KEY set? ──yes──►  MassiveDataSource
+                              │              ├─ snapshot mode (paid plans: live/delayed, poll 15s)
+                              no             └─ eod mode      (free plan: last close, refresh 1h)
                               ▼
-                      SimulatorDataSource
-                       (GBM tick, 500ms)
+                      SimulatorDataSource  (GBM, tick 500ms)
                               │
-                              │  both write only here
+                              │   producers write only here
                               ▼
-                    ┌───────────────────┐
-                    │    PriceCache     │  thread-safe, in-memory
-                    │  ticker → Price   │  + monotonic version counter
-                    │       Update      │
-                    └─────────┬─────────┘
-                              │  everyone reads from here
-              ┌───────────────┼───────────────┬──────────────┐
-              ▼               ▼               ▼              ▼
-        SSE endpoint    Portfolio      Trade execution   LLM context
-      /api/stream/prices  valuation     (fill price)      builder
+                   ┌─────────────────────┐
+                   │     PriceCache      │  thread-safe, in-memory, versioned
+                   │ ticker → PriceUpdate│
+                   └──────────┬──────────┘
+                              │   consumers read only here
+         ┌───────────────┬────┴─────────┬──────────────────┐
+         ▼               ▼              ▼                  ▼
+   SSE /api/stream   GET /api/      trade fill        LLM context
+      /prices        portfolio,     price             builder
+                     /watchlist
 ```
 
-The central rule: **producers write to the cache, consumers read from the
-cache, and the two never talk to each other.** Consumers never `await` a data
-source. A price read is a synchronous dictionary lookup that cannot fail, block,
-or raise — which is what makes valuing a portfolio on every request cheap and
-what makes swapping the data source a one-line change.
+**The rule:** producers write to the cache, consumers read from the cache, and
+the two never talk to each other. A price read is a synchronous dict lookup. It
+can't block, can't raise, and never awaits the network. That's why valuing a
+portfolio on every request is cheap, and why swapping the source is a one-line
+change.
+
+There's one sanctioned exception, and it's for control rather than prices.
+App code tells the source which tickers to track (§8), and may ask it to
+validate a symbol (§5).
 
 ---
 
-## 2. Public API
+## 2. Public surface
 
 ```python
 from app.market import (
-    PriceUpdate,                # immutable price record
-    PriceCache,                 # thread-safe store
-    MarketDataSource,           # the ABC
-    create_market_data_source,  # factory
-    create_stream_router,       # FastAPI SSE router
+    PriceUpdate,                 # immutable price record
+    PriceCache,                  # thread-safe store
+    MarketDataSource,            # the ABC
+    SourceStatus,                # what the source is doing (for /api/health + header badge)
+    create_market_data_source,   # factory
+    create_stream_router,        # FastAPI SSE router
 )
 ```
 
-That is the entire surface. `SimulatorDataSource`, `MassiveDataSource` and
-`GBMSimulator` are deliberately *not* exported from the package root: app code
-should never name a concrete implementation.
+`SimulatorDataSource`, `MassiveDataSource` and `GBMSimulator` aren't
+exported from the package root. App code never names a concrete
+implementation. Tests import them from their modules.
 
 ---
 
-## 3. `PriceUpdate` — the currency of the system
+## 3. `PriceUpdate`
 
 ```python
 @dataclass(frozen=True, slots=True)
 class PriceUpdate:
     ticker: str
     price: float
-    previous_price: float
+    previous_price: float                 # previous *tick* (drives the flash)
     timestamp: float = field(default_factory=time.time)   # Unix seconds
+    reference_price: float | None = None  # previous session close (drives "daily change %")
 
-    @property
-    def change(self) -> float: ...           # price - previous_price, 4dp
-    @property
-    def change_percent(self) -> float: ...   # % vs previous_price, 4dp, 0.0 if prev == 0
-    @property
-    def direction(self) -> str: ...          # "up" | "down" | "flat"
+    change: float            # price - previous_price, 4dp
+    change_percent: float    # vs previous_price, 4dp; 0.0 if previous_price == 0
+    direction: str           # "up" | "down" | "flat"  (tick-over-tick)
+    day_change: float | None           # price - reference_price, 4dp; None if no reference
+    day_change_percent: float | None   # vs reference_price, 2dp; None if no reference
 
-    def to_dict(self) -> dict: ...           # all of the above, JSON-ready
+    def to_dict(self) -> dict  # every field and property above, JSON-ready
 ```
 
-Design notes:
+**Two "changes", deliberately kept apart.** The September draft of this
+doc left this as an open item. This design closes it.
 
-- **Frozen.** A price is a fact about a moment; it is never mutated. Cache
-  updates replace the object rather than editing it, which is what lets readers
-  hold a reference without a lock.
-- **`slots=True`.** Tens of thousands of these are created per hour; slots keep
-  each one small.
-- **`previous_price` is the previous *tick*, not the previous *day*.** This is
-  what drives the green/red flash animation in `PLAN.md` §2. It is emphatically
-  not the day's change percentage shown in the watchlist column — see §8.
-- **`timestamp` is always Unix seconds (float).** Massive's nanosecond and
-  millisecond timestamps are normalized at the boundary (§6). No other unit
-  ever enters the system.
+| Field | Baseline | Used by |
+|---|---|---|
+| `change`, `change_percent`, `direction` | the previous **tick** | green/red flash (`PLAN.md` §2) |
+| `day_change`, `day_change_percent` | the previous **session close** | the watchlist's "daily change %" column (`PLAN.md` §10) |
+
+Where `reference_price` comes from:
+
+- **Massive snapshot mode:** `prev_day.close`.
+- **Massive EOD mode:** the close of the session *before* the one being shown.
+- **Simulator:** the ticker's price when the simulator started tracking it,
+  which is the session open.
+
+If a reference isn't known yet, it's `None` and the UI shows "—". Never `0`.
+
+Invariants:
+
+- **Frozen.** Updates replace the object instead of mutating it, so a reader
+  can hold one without a lock.
+- **`timestamp` is always Unix seconds.** Massive's ns/ms values are
+  normalized at the boundary (`MASSIVE_API.md` §6).
+- Prices are rounded to 2dp **by the cache**, not by the producer.
 
 ---
 
-## 4. `PriceCache` — the single point of truth
+## 4. `PriceCache`
 
 ```python
 class PriceCache:
-    def update(self, ticker: str, price: float,
-               timestamp: float | None = None) -> PriceUpdate: ...
+    def update(self, ticker: str, price: float, *,
+               timestamp: float | None = None,
+               reference_price: float | None = None) -> PriceUpdate: ...
     def get(self, ticker: str) -> PriceUpdate | None: ...
     def get_price(self, ticker: str) -> float | None: ...
-    def get_all(self) -> dict[str, PriceUpdate]: ...
+    def get_all(self) -> dict[str, PriceUpdate]: ...     # shallow copy
     def remove(self, ticker: str) -> None: ...
 
     @property
-    def version(self) -> int: ...            # bumped on every update()
-
+    def version(self) -> int: ...                       # +1 on every update()/remove()
     def __len__(self) -> int: ...
     def __contains__(self, ticker: str) -> bool: ...
 ```
 
-**Concurrency.** A `threading.Lock` guards every access. The simulator runs on
-the event loop; the Massive poller's HTTP call runs in a worker thread via
-`asyncio.to_thread`. A `threading.Lock` (not an `asyncio.Lock`) is the type
-that correctly covers both. Critical sections are a handful of dict operations,
-so contention is not a concern — but `get_all()` returns a shallow copy so that
-callers can iterate without holding anything.
+**`update()` semantics:**
 
-**`update()` computes the delta for you.** It looks up the prior entry, carries
-its price into `previous_price`, and rounds both to 2dp. On the first update for
-a ticker, `previous_price == price`, so `direction` is `"flat"` — no spurious
-flash when a ticker first appears.
+- `previous_price` is the prior entry's `price`. On the first update it equals
+  `price`, so the direction is `"flat"` and the ticker doesn't flash when it
+  first appears.
+- `reference_price=None` means **keep the prior entry's reference**. A
+  producer sets it when it learns it, and later ticks don't have to repeat it.
+- `timestamp=None` means `time.time()`.
 
-**The version counter** is the SSE change-detection mechanism. It increments on
-every write. The stream generator compares `cache.version` to the value it last
-sent and skips the emit entirely if nothing moved. That keeps an idle stream
-silent instead of pushing an identical 2 KB payload twice a second.
+**Concurrency.** One `threading.Lock` guards every method. The simulator writes
+from the event loop. Massive's fetch runs in a worker thread, but writes happen
+after the `await`, back on the loop. `threading.Lock` is correct for both.
+Critical sections are a handful of dict operations.
 
-**`remove()` is how a ticker leaves.** Called by `MarketDataSource.remove_ticker`.
-Note the interaction with `PLAN.md` §6: the tracked set is
-`watchlist ∪ open positions`, so removing a ticker from the *watchlist* must
-only call `remove_ticker` if no position remains open in it. That check belongs
-to the watchlist route, not to this layer.
+**`version`** is the SSE change detector. It's bumped on every write and
+**on `remove()`** (a change from the current code), so a removed ticker
+disappears from the stream promptly instead of lingering until the next price
+write.
 
 ---
 
-## 5. `MarketDataSource` — the abstract contract
+## 5. `MarketDataSource`: the contract
 
 ```python
 class MarketDataSource(ABC):
     @abstractmethod
-    async def start(self, tickers: list[str]) -> None: ...
+    async def start(self, tickers: Iterable[str]) -> None: ...
     @abstractmethod
     async def stop(self) -> None: ...
     @abstractmethod
@@ -159,158 +172,271 @@ class MarketDataSource(ABC):
     async def remove_ticker(self, ticker: str) -> None: ...
     @abstractmethod
     def get_tickers(self) -> list[str]: ...
+
+    # Concrete defaults; implementations override where they know better
+    async def set_tickers(self, tickers: Iterable[str]) -> None:
+        """Reconcile to exactly this set (adds missing, removes extras)."""
+        want = {normalize_ticker(t) for t in tickers}
+        have = set(self.get_tickers())
+        for t in sorted(want - have):
+            await self.add_ticker(t)
+        for t in sorted(have - want):
+            await self.remove_ticker(t)
+
+    async def validate_ticker(self, ticker: str) -> bool:
+        """Is this a symbol we can price? Default: well-formed."""
+        return TICKER_RE.fullmatch(normalize_ticker(ticker)) is not None
+
+    def status(self) -> SourceStatus: ...
 ```
 
-### Contract, in detail
+```python
+TICKER_RE = re.compile(r"[A-Z][A-Z0-9.\-]{0,9}")     # AAPL, BRK.B, BF-B
 
-| Method | Obligations on the implementation |
+def normalize_ticker(t: str) -> str:
+    return t.strip().upper()
+
+@dataclass(frozen=True)
+class SourceStatus:
+    source: Literal["simulator", "massive"]
+    mode: Literal["simulated", "realtime", "delayed", "eod"]
+    healthy: bool                 # False after a 401, or N consecutive poll failures
+    last_update: float | None     # Unix seconds of last successful cache write
+    detail: str = ""              # e.g. "EOD close of 2026-11-27", "invalid API key"
+```
+
+### Obligations
+
+| Method | Every implementation must |
 |---|---|
-| `start(tickers)` | Populate the cache with an initial price for every ticker **before returning**, then launch a background task. Called exactly once. Callers may assume the cache is non-empty afterwards, so the first SSE frame is never blank. |
-| `stop()` | Cancel the background task and await its `CancelledError`. Idempotent — safe to call twice, or without a prior `start()`. Must not write to the cache afterwards. |
-| `add_ticker(t)` | Idempotent. Normalize to upper-case and strip whitespace. Seed a price if the implementation can do so cheaply. |
-| `remove_ticker(t)` | Idempotent. Must also call `cache.remove(t)` so a stale price doesn't linger. |
-| `get_tickers()` | Synchronous (it's a plain read). Returns a copy. |
+| `start(tickers)` | Normalize the tickers. Put a price in the cache for every ticker it *can* price **before returning**, then launch its background task. Called exactly once. |
+| `stop()` | Cancel the task and await it. Idempotent, and safe without `start()`. No cache writes afterwards. |
+| `add_ticker(t)` | Normalize. Idempotent. Price it as soon as the source can (§7). |
+| `remove_ticker(t)` | Normalize. Idempotent. Call `cache.remove(t)`. |
+| `get_tickers()` | Synchronous. Returns a sorted copy. |
+| `validate_ticker(t)` | Never raise. A network error counts as `True` (don't block the user because of a hiccup). |
+| `status()` | Synchronous and cheap. Feeds `/api/health` and the header badge. |
 
-`add_ticker` / `remove_ticker` are `async` even though neither implementation
-currently awaits anything. That is intentional: a future source that must
-subscribe or unsubscribe over a socket needs the async signature, and changing
-it later would ripple through every call site.
+**Normalization happens inside the source**, not only at the API layer. The
+Massive snapshot endpoint is case-sensitive (`MASSIVE_API.md` §4.1), and today
+`SimulatorDataSource` doesn't normalize at all. Putting it in the contract
+makes the two sources agree.
 
-### Latency asymmetry, stated plainly
-
-`add_ticker` on the simulator produces a price immediately. On Massive it
-produces one **up to 15 seconds later**, on the next poll. Any UI or API that
-adds a ticker must tolerate a brief `None` price. `GET /api/watchlist` should
-return `price: null` rather than `0.0` for a ticker with no cached price —
-`0.0` renders as a real price and looks like a crash.
+`add_ticker`/`remove_ticker` stay `async` even where nothing is awaited, so a
+future socket-subscription source doesn't force a signature change.
 
 ---
 
-## 6. `MassiveDataSource` — the real-data implementation
+## 6. `MassiveDataSource`
 
 ```python
 MassiveDataSource(
     api_key: str,
     price_cache: PriceCache,
-    poll_interval: float = 15.0,
+    poll_interval: float = 15.0,     # snapshot mode; MASSIVE_POLL_INTERVAL, min 2.0
+    eod_refresh: float = 3600.0,     # eod mode;      MASSIVE_EOD_REFRESH
+    client: RESTClient | None = None # injected in tests
 )
 ```
 
-**The loop.** `start()` constructs a `RESTClient`, performs one immediate poll
-so the cache is warm, then schedules `_poll_loop()`, which sleeps `interval` and
-polls, forever.
+### 6.1 Tier detection: "snapshot" or "eod" mode
 
-**One request per cycle, always.** `client.get_snapshot_all(SnapshotMarketType.STOCKS,
-tickers=self._tickers)` fetches every tracked ticker in a single HTTP call.
-This is not an optimization; it is the design constraint. The free tier allows
-5 requests/minute, so per-ticker calls are impossible. Ten tickers and fifty
-tickers cost exactly the same: one request.
+There's no plan-introspection endpoint, so `start()` probes:
 
-**Never block the event loop.** The `massive` client is synchronous urllib3.
-The call goes through `asyncio.to_thread`. A 2-second API stall would otherwise
-freeze every SSE stream and every HTTP request in the process.
-
-**Price extraction** walks a fallback chain, because `last_trade` is `None`
-whenever the market is closed:
-
-```python
-last_trade.price  →  min.close  →  day.close  →  prev_day.close
+```
+start(tickers):
+    client = RESTClient(api_key, retries=0, connect_timeout=5, read_timeout=10)
+    try:   snapshot poll for tickers            → mode = "snapshot"
+    except entitlement (403 NOT_AUTHORIZED):    → mode = "eod"; load EOD closes
+    except auth (401):                          → healthy=False; no task; log ERROR once
+    except anything else:                       → mode = "snapshot"; loop will retry
+    launch _run() task
 ```
 
-**Timestamp normalization** converts by magnitude — SIP timestamps are
-nanoseconds, aggregate bar timestamps are milliseconds (`MASSIVE_API.md` §5):
+- **Snapshot mode** (Starter and above) gives live or delayed prices. One
+  `get_snapshot_all` call per cycle covers every tracked ticker. The status
+  mode is `"realtime"` or `"delayed"`. The API doesn't say which in v2, so
+  `MASSIVE_REALTIME=true` (default false) marks it real-time for the badge.
+- **EOD mode** (free Basic plan) gives the most recent session's closes.
+  `get_grouped_daily_aggs` walks back from yesterday to the latest non-empty
+  session (`MASSIVE_API.md` §5.1), and the source keeps the **whole-market**
+  `{ticker: close}` map in memory. It then fetches the session before that for
+  `reference_price`, from the background task, so `start()` stays quick.
+  Refreshes run every `eod_refresh`. Prices don't move intraday in this mode.
+  That's the honest limit of a free key, and the header badge says `EOD`.
+
+> An earlier version of `PLAN.md` §6 said the free tier polls every 15
+> seconds. A free key can't call the snapshot endpoint, and polling the EOD
+> endpoint every 15s burns the 5 req/min budget on data that changes once a
+> day. `PLAN.md` §6 now describes this two-mode behaviour.
+
+### 6.2 The loop
 
 ```python
-def _to_unix_seconds(raw) -> float | None:
-    if not raw:
-        return None
-    d = len(str(int(raw)))
-    return raw / (1e9 if d >= 19 else 1e6 if d >= 16 else 1e3 if d >= 13 else 1)
+async def _run(self) -> None:
+    while True:
+        await self._sleep_or_wake(self._next_delay())   # returns early when _wake is set
+        try:
+            if self._mode == "snapshot":
+                await self._poll_snapshot()
+            else:
+                await self._refresh_eod()
+            self._failures = 0
+        except Exception as exc:                        # never let the task die
+            self._on_error(exc)                         # classify → backoff / mode switch / unhealthy
 ```
 
-**Errors never propagate.** `_poll_once` wraps everything in `try/except
-Exception`, logs, and returns. The loop retries on the next interval. A 401, a
-429, a DNS failure and a malformed payload all degrade to "prices stop updating
-for a bit" rather than a crashed background task and a dead terminal.
+`_sleep_or_wake` waits on an `asyncio.Event` with a timeout. `add_ticker`
+sets the event (§7), so a new ticker is fetched promptly **and the timer
+resets**. That keeps the request rate constant, at one request per interval
+whatever the user does.
 
-> **Required fixes before this path is trusted.** The current
-> `massive_client.py` reads `snap.last_trade.price` and
-> `snap.last_trade.timestamp / 1000.0` with no fallback chain. `LastTrade` has
-> no `timestamp` attribute (it is `sip_timestamp`, in nanoseconds), and the
-> surrounding `except (AttributeError, TypeError): continue` swallows the
-> resulting `AttributeError` per ticker — so with a real API key the cache never
-> populates. Three changes are needed:
-> 1. Use `sip_timestamp` and normalize by magnitude, not `/1000.0`.
-> 2. Add the `min`/`day`/`prev_day` fallback chain so closed-market hours work.
-> 3. Make `tests/market/test_massive.py` mocks mirror the real `TickerSnapshot`
->    and `LastTrade` field names, so this class of bug fails a test instead of
->    passing one.
+`_on_error` applies `MASSIVE_API.md` §10:
 
-**Poll interval should be configurable.** `MASSIVE_POLL_INTERVAL` (seconds,
-default 15) lets a paid-tier user drop to 2–5s without a code change. The
-factory reads it.
+- **entitlement:** switch to EOD mode.
+- **auth:** set `healthy=False` and stop polling.
+- **rate_limit:** double the next delay, up to 60s.
+- **transient:** use the normal delay.
+- **5 consecutive failures:** set `healthy=False` until the next success.
+
+### 6.3 Parsing, at the boundary
+
+```python
+def _price_from_snapshot(snap) -> tuple[float, float | None, float | None] | None:
+    """(price, unix_seconds, reference_price) or None. Never raises."""
+    ref = snap.prev_day.close if snap.prev_day and snap.prev_day.close else None
+    lt = snap.last_trade
+    if lt and lt.price:
+        return lt.price, to_unix_seconds(lt.sip_timestamp), ref
+    for bar in (snap.min, snap.day, snap.prev_day):
+        if bar and bar.close:                 # skips None and the post-3:30am 0.0
+            return bar.close, to_unix_seconds(bar.timestamp), ref
+    return None
+```
+
+The thread does the fetch and parse together, so the event loop never touches
+raw models:
+
+```python
+async def _poll_snapshot(self) -> None:
+    tickers = self.get_tickers()
+    if not tickers:
+        return
+    rows = await asyncio.to_thread(self._fetch_snapshot_rows, tickers)
+    for ticker, (price, ts, ref) in rows.items():
+        if ticker in self._tickers:                      # removed mid-flight? drop it
+            self._cache.update(ticker, price, timestamp=ts, reference_price=ref)
+```
+
+The `ticker in self._tickers` check closes a race. If a ticker is removed while
+the fetch is in flight, the result would otherwise re-insert it into the cache
+after `remove_ticker` cleared it.
+
+### 6.4 Timestamps
+
+`to_unix_seconds()` is defined in `MASSIVE_API.md` §6 and lives in
+`massive_client.py`. Nothing else in the system sees ns or ms.
 
 ---
 
-## 7. `SimulatorDataSource` — the default implementation
+## 7. `SimulatorDataSource`, and the latency asymmetry
 
 ```python
-SimulatorDataSource(
-    price_cache: PriceCache,
-    update_interval: float = 0.5,
-    event_probability: float = 0.001,
-)
+SimulatorDataSource(price_cache, update_interval=0.5, event_probability=0.001,
+                    initial_prices: Mapping[str, float] | None = None, seed: int | None = None)
 ```
 
-Wraps `GBMSimulator` (see `MARKET_SIMULATOR.md`) in the same lifecycle. `start()`
-builds the simulator, seeds the cache with each ticker's opening price, and
-launches a loop that calls `step()` every 500 ms and writes the results.
+`MARKET_SIMULATOR.md` covers the internals. What matters at this layer:
 
-Two properties worth naming because downstream code depends on them:
+| | Simulator | Massive snapshot | Massive EOD |
+|---|---|---|---|
+| `add_ticker` → price in cache | **immediately** | next poll, triggered at once (~0.3–1s) | **immediately** (from the whole-market map) |
+| Unknown symbol | invents a price (`validate_ticker` accepts well-formed ones) | `get_snapshot_ticker`; `False` if it returns nothing priceable | `False` if absent from the market map |
+| Updates per minute | 120 | 4 (default 15s) to 30 (2s) | ~0 |
+| `reference_price` | price at start of tracking | `prev_day.close` | prior session close |
 
-- **Every tick moves every ticker.** The simulator has no concept of a closed
-  market or an untraded symbol, so the cache is always fully populated.
-- **`add_ticker` is instantaneous.** A newly added symbol has a price before the
-  method returns, unlike the Massive path.
+**The rule for consumers:** a tracked ticker may briefly have **no** price.
 
-The exception handler in the run loop is inside the `while`, so a single bad
-step logs and continues rather than killing the loop.
+- `GET /api/watchlist` returns `"price": null` for it, never `0.0`. Zero
+  renders as a real price and looks like a crash.
+- `POST /api/portfolio/trade` on a ticker with no cached price returns
+  **409** `{"error": "No price available for PYPL yet — try again in a moment"}`.
+  It never fills at a stale price or at zero.
 
 ---
 
-## 8. What this interface deliberately does not provide
+## 8. The tracked set: `watchlist ∪ open positions`
 
-Naming these keeps the boundary honest — each is someone else's job:
+`PLAN.md` §6 requires a position's ticker to stay priced after it leaves the
+watchlist. Scattering `if not has_position(...)` checks across routes is how
+that breaks. Instead there's **one** function, called after every mutation:
 
-| Not provided | Who owns it |
+```python
+# app/market_tracking.py  (app layer: it knows the DB; app.market does not)
+async def sync_tracked_tickers(db, source: MarketDataSource, user_id: str = "default") -> None:
+    wanted = set(db.watchlist_tickers(user_id)) | set(db.position_tickers(user_id))  # qty > 0
+    await source.set_tickers(wanted)
+```
+
+| Event | Call |
 |---|---|
-| Historical bars / price history | Frontend, accumulated from SSE since page load (`PLAN.md` §10). Backfill would use `/v2/aggs` (`MASSIVE_API.md` §4.5). |
-| Daily change % (vs. previous close) | Not the same as `PriceUpdate.change_percent`, which is tick-over-tick. If the watchlist needs a true daily figure, the source must expose `prev_day.close` as a separate `session_open` field. **Open item — decide before building the watchlist column.** |
-| Symbol validation | Watchlist route. Massive: `get_snapshot_ticker`. Simulator: accepts anything and invents a seed price. |
-| Persistence | Nothing here is durable. The cache is in-memory and dies with the process; SQLite holds positions, trades and snapshots. |
-| Multi-user isolation | One cache, one source, process-wide. Correct for FinAlly's single-user design and unchanged by future auth — prices aren't per-user. |
+| App startup | `await source.start(wanted)` (the initial set comes from the same query) |
+| `POST /api/watchlist` | after the insert → `sync_tracked_tickers` |
+| `DELETE /api/watchlist/{t}` | after the delete → `sync_tracked_tickers` (keeps `t` if a position is open; never blocks the delete) |
+| `POST /api/portfolio/trade` | after commit → `sync_tracked_tickers` (a full sell of an unwatched ticker drops it) |
+| LLM-executed trades / watchlist changes | same calls, via the same service functions |
+
+There's a catch with buying a ticker that isn't tracked yet. The trade route
+must price it **before** filling. For a trade on an untracked ticker it calls
+`await source.add_ticker(t)`. The simulator then has a price at once, and
+Massive's EOD mode does too. Massive snapshot mode gets one on the wake-up
+poll, so the route returns 409 if the price isn't there yet (§7). Afterwards,
+`sync_tracked_tickers` removes the ticker again if the trade failed and nothing
+else holds it.
 
 ---
 
-## 9. Wiring it into FastAPI
+## 9. Factory
 
 ```python
-from contextlib import asynccontextmanager
-from fastapi import FastAPI
-from app.market import PriceCache, create_market_data_source, create_stream_router
+def create_market_data_source(
+    price_cache: PriceCache,
+    env: Mapping[str, str] = os.environ,       # injectable for tests
+) -> MarketDataSource:
+    key = env.get("MASSIVE_API_KEY", "").strip()
+    if key:
+        return MassiveDataSource(
+            api_key=key,
+            price_cache=price_cache,
+            poll_interval=max(2.0, float(env.get("MASSIVE_POLL_INTERVAL", 15))),
+            eod_refresh=float(env.get("MASSIVE_EOD_REFRESH", 3600)),
+        )
+    return SimulatorDataSource(price_cache=price_cache)
+```
 
+It returns an **unstarted** source. The factory never does I/O. Tier detection
+happens in `start()`.
 
+| Env var | Default | Meaning |
+|---|---|---|
+| `MASSIVE_API_KEY` | empty | Set → Massive; empty → simulator |
+| `MASSIVE_POLL_INTERVAL` | `15` | Snapshot-mode seconds between polls (floor 2) |
+| `MASSIVE_EOD_REFRESH` | `3600` | EOD-mode seconds between refreshes |
+| `MASSIVE_REALTIME` | `false` | Label snapshot data "realtime" instead of "delayed" |
+
+---
+
+## 10. FastAPI wiring
+
+```python
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    db = init_db()                                       # lazy schema + seed (PLAN.md §7)
     cache = PriceCache()
     source = create_market_data_source(cache)
+    await source.start(db.watchlist_tickers() + db.position_tickers())
 
-    # tracked set = watchlist ∪ tickers with an open position  (PLAN.md §6)
-    tickers = sorted(set(db.get_watchlist_tickers()) | set(db.get_position_tickers()))
-    await source.start(tickers)
-
-    app.state.price_cache = cache
-    app.state.market_source = source
+    app.state.db, app.state.price_cache, app.state.market = db, cache, source
     try:
         yield
     finally:
@@ -318,98 +444,149 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
-app.include_router(create_stream_router(app.state.price_cache))
+app.include_router(create_stream_router(lambda: app.state.price_cache))
 ```
 
-Reading a price anywhere else:
+> There's no `main.py` yet. The September draft of this doc passed
+> `app.state.price_cache` to `create_stream_router` at import time, before the
+> lifespan has run, when that attribute doesn't exist yet. Either build the
+> cache at module level and pass it in, or pass a getter as above. The getter
+> keeps the lifespan the owner of every object.
+
+Reading a price anywhere:
 
 ```python
-price = request.app.state.price_cache.get_price("AAPL")
+price = request.app.state.price_cache.get_price(ticker)
 if price is None:
-    raise HTTPException(503, "No price available for AAPL yet")
+    raise HTTPException(409, f"No price available for {ticker} yet — try again in a moment")
 ```
 
-Keeping the tracked set in sync:
+Health:
 
 ```python
-# POST /api/watchlist
-await request.app.state.market_source.add_ticker(ticker)
-
-# DELETE /api/watchlist/{ticker}  — only if no position remains
-if not db.has_position(ticker):
-    await request.app.state.market_source.remove_ticker(ticker)
-
-# after a buy that opens a new position in an unwatched ticker
-await request.app.state.market_source.add_ticker(ticker)
+@app.get("/api/health")
+def health(request: Request):
+    s = request.app.state.market.status()
+    return {"status": "ok", "market": asdict(s)}    # 200 even if market unhealthy: app is up
 ```
 
 ---
 
-## 10. `create_stream_router` — SSE
+## 11. SSE: `create_stream_router`
 
-`GET /api/stream/prices`, `text/event-stream`. The generator:
+`GET /api/stream/prices` (`text/event-stream`):
 
-1. Emits `retry: 1000` so `EventSource` reconnects after 1 s.
-2. Every 500 ms, compares `cache.version` against the last value sent; emits
-   only if it changed.
-3. Sends **all** tracked prices in one JSON object keyed by ticker, rather than
-   one event per ticker — fewer frames, and the client applies a consistent
-   snapshot.
-4. Breaks on `request.is_disconnected()`, and handles `CancelledError` at
-   shutdown.
+1. First it sends `retry: 1000`, so `EventSource` reconnects after 1s.
+2. Every 500ms it compares `cache.version` with the version last sent, and
+   emits only on a change.
+3. Each event is **one JSON object keyed by ticker** containing every tracked
+   ticker, `{ "AAPL": PriceUpdate.to_dict(), ... }`. The client applies a
+   consistent snapshot, and a removed ticker is simply absent from it.
+4. Every 15s with nothing new it sends a **comment heartbeat** (`: ping\n\n`),
+   so proxies don't close an idle EOD-mode stream. A comment doesn't fire
+   `onmessage`.
+5. The loop exits on `request.is_disconnected()`, and swallows
+   `CancelledError` at shutdown.
 
 ```
 retry: 1000
 
-data: {"AAPL": {"ticker":"AAPL","price":190.5,"previous_price":190.4,
-                "timestamp":1757116800.5,"change":0.1,"change_percent":0.0526,
-                "direction":"up"}, "GOOGL": {...}}
+data: {"AAPL":{"ticker":"AAPL","price":190.52,"previous_price":190.49,"timestamp":1764331200.5,
+       "reference_price":189.10,"change":0.03,"change_percent":0.0157,"direction":"up",
+       "day_change":1.42,"day_change_percent":0.75}, "GOOGL":{...}}
+
+: ping
 ```
 
-Headers set: `Cache-Control: no-cache`, `Connection: keep-alive`,
-`X-Accel-Buffering: no` (defeats nginx response buffering, which otherwise holds
-SSE frames until a buffer fills).
+Headers: `Cache-Control: no-cache`, `Connection: keep-alive`, and
+`X-Accel-Buffering: no`.
 
-**Cadence mismatch with Massive is expected and fine.** The stream ticks at
-500 ms regardless of source; with a 15-second poll the version simply doesn't
-change for ~30 of those checks, so nothing is sent. The client sees smooth
-updates from the simulator and stepped updates from Massive, with no special
-handling on either side.
+The stream's cadence is independent of the source. A 15s Massive poll just
+means about 29 of every 30 checks send nothing.
 
----
-
-## 11. Testing the abstraction
-
-**Conformance.** Both implementations should be exercised against the same
-parametrized suite proving the §5 contract: `start` populates the cache;
-`stop` is idempotent and halts writes; `add`/`remove` are idempotent;
-`remove_ticker` clears the cache entry; `get_tickers` returns a copy.
-
-**Massive without the network.** Mock `RESTClient.get_snapshot_all`. The mocks
-must use the real model field names (`last_trade.price`, `last_trade.sip_timestamp`,
-`prev_day.close`) — mocks that mirror the implementation's mistakes test
-nothing, which is exactly how the §6 defect survived a 73-test suite. Cover:
-nanosecond conversion, the `last_trade=None` fallback path, 429 handling
-(cache unchanged, loop alive), and a malformed snapshot (skipped, others still
-processed).
-
-**Determinism.** Seed `numpy.random` and `random` for simulator tests.
-
-**No real API key in CI.** The factory selects the simulator when
-`MASSIVE_API_KEY` is unset, which is also what makes `LLM_MOCK=true` E2E runs
-hermetic.
+> The current `stream.py` creates `router = APIRouter(...)` at **module
+> level** and decorates it inside the factory. Calling the factory twice (as
+> tests do) registers the route twice. Create the router inside the factory.
 
 ---
 
-## 12. Adding a third source
+## 12. Testing the abstraction
 
-The exercise the abstraction exists for. To add, say, an Alpaca or Finnhub
-source:
+**Conformance suite.** One parametrized suite runs against both sources: the
+simulator, and Massive with an injected fake client. Each must pass the same
+checks:
+
+- `start` populates the cache.
+- `stop` is idempotent and halts writes.
+- `add` and `remove` are idempotent and normalize case (`"aapl "` → `"AAPL"`).
+- `remove_ticker` clears the cache entry and bumps `version`.
+- `set_tickers` reconciles correctly.
+- `get_tickers` returns a sorted copy.
+- `status()` never raises.
+
+**Massive, with no network.** Inject a fake `RESTClient` whose methods return
+**real models built from real JSON**:
+
+```python
+from massive.rest.models import TickerSnapshot, GroupedDailyAgg
+snap = TickerSnapshot.from_dict({"ticker": "AAPL",
+                                 "lastTrade": {"p": 190.5, "t": 1764331200123456789},
+                                 "prevDay": {"c": 189.1}})
+```
+
+**Never `MagicMock` a model.** A mock accepts any attribute name, which is
+exactly how the `last_trade.timestamp` bug passed 73 tests
+(`MASSIVE_API.md` §9). Required cases:
+
+- ns → s conversion.
+- `last_trade=None` falls back to `prev_day`.
+- `day.close == 0` is skipped.
+- A 403 `BadResponse` switches to EOD mode.
+- A 401 makes the source unhealthy, with no busy loop.
+- A 429 `MaxRetryError` backs off and leaves the cache untouched.
+- An unknown ticker is absent, while the others still update.
+- Removal during an in-flight poll doesn't resurrect the ticker.
+- The EOD walk-back skips empty days.
+- `add_ticker` in EOD mode prices instantly, with zero calls.
+
+**Determinism.** `SimulatorDataSource(seed=...)` (see `MARKET_SIMULATOR.md`
+§6).
+
+**Hermetic by default.** With `MASSIVE_API_KEY` unset, the factory picks the
+simulator. CI and the `LLM_MOCK=true` E2E runs never touch the network.
+
+---
+
+## 13. Changes from the current code (implementation checklist)
+
+| # | File | Change |
+|---|---|---|
+| 1 | `models.py` | Add `reference_price`, `day_change`, `day_change_percent`; include them in `to_dict()` |
+| 2 | `cache.py` | `update(..., *, timestamp, reference_price)` with keep-prior semantics; bump `version` in `remove()` |
+| 3 | `interface.py` | Add `set_tickers`, `validate_ticker`, `status`, `SourceStatus`, `normalize_ticker`, `TICKER_RE`; `get_tickers` sorted |
+| 4 | `massive_client.py` | Fix the `sip_timestamp` field and ns conversion; add the price fallback chain; snapshot/EOD modes; `retries=0`; error classification; wake-on-add; in-flight-removal guard; `reference_price` |
+| 5 | `simulator.py` | Normalize tickers; set `reference_price`; `initial_prices`; `seed` (`MARKET_SIMULATOR.md` §6) |
+| 6 | `factory.py` | `env` injection; read `MASSIVE_POLL_INTERVAL`, `MASSIVE_EOD_REFRESH` |
+| 7 | `stream.py` | Create the router inside the factory; accept a cache getter; heartbeat comment |
+| 8 | `tests/market/test_massive.py` | Replace `MagicMock` snapshots with `TickerSnapshot.from_dict`; add the §12 cases |
+| 9 | new `tests/market/test_conformance.py` | The parametrized contract suite |
+| 10 | `planning/PLAN.md` §6 | ✅ Done: free tier now described as EOD prices, refreshed hourly |
+
+---
+
+## 14. Out of scope here
+
+| Not provided | Owner |
+|---|---|
+| Price history and chart backfill | Frontend, accumulated from SSE (`PLAN.md` §10). The upgrade path is `/v2/aggs` (`MASSIVE_API.md` §5.4) |
+| Persistence | Nothing here is durable. SQLite owns positions, trades and snapshots |
+| Per-user isolation | Prices aren't per-user. One cache and one source per process is correct even with future auth |
+
+## 15. Adding a third source
 
 1. Implement `MarketDataSource` in `app/market/<name>_client.py`.
 2. Add a branch to `create_market_data_source()`.
-3. Add it to the conformance suite from §11.
+3. Add it to the conformance suite's parameters.
 
-No other file changes. If a new source ever requires a change outside those
-three places, the interface has leaked and should be fixed rather than worked
-around.
+If a new source needs a change anywhere else, the interface has leaked. Fix
+the interface.
