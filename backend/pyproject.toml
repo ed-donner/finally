@@ -10,10 +10,12 @@ dependencies = [
     "numpy>=2.0.0",
     "massive>=1.0.0",
     "rich>=13.0.0",
+    "python-dotenv>=1.2.1",
 ]
 
 [project.optional-dependencies]
 dev = [
+    "httpx>=0.29.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=5.0.0",

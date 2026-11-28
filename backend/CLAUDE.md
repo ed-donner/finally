@@ -54,6 +54,42 @@ router = create_stream_router(price_cache)  # Returns FastAPI APIRouter
 
 Default tickers: AAPL, GOOGL, MSFT, AMZN, TSLA, NVDA, META, JPM, V, NFLX. Seed prices and per-ticker volatility/drift params are in `app/market/seed_prices.py`.
 
+## Application & REST API
+
+Run locally: `uv run uvicorn app.main:app --port 8000` (single worker). `app/main.py`
+`create_app()` builds one `Database`, `PriceCache` and market data source. Its lifespan
+creates and seeds the DB, starts the source with watchlist ∪ open positions, and records a
+portfolio snapshot at startup and every 30s. It serves `backend/static/` (Next.js export) at `/`.
+
+| Layer | Where | Notes |
+|---|---|---|
+| Schema | `app/db/schema.sql` | PLAN.md §7 tables; `CREATE IF NOT EXISTS` |
+| Connections | `app/db/database.py` | `Database.read()` / `Database.transaction()` (BEGIN IMMEDIATE). Lazy init + seed (10 tickers, $10k). Path: `FINALLY_DB_PATH`, default `<repo>/db/finally.db` |
+| Queries | `app/db/repository.py` | Functions taking a connection; `tracked_tickers()` = watchlist ∪ positions |
+| Logic | `app/services/portfolio.py`, `app/services/watchlist.py` | `execute_trade()` raises `TradeError` (message is user-safe). Reuse these from the LLM chat flow, not the HTTP routes |
+| Routes | `app/routes/` | Thin; map service errors to HTTP codes |
+
+Endpoints:
+
+| Method | Path | Success | Errors |
+|---|---|---|---|
+| GET | `/api/portfolio` | `{cash_balance, positions[], positions_value, total_value, total_cost_basis, unrealized_pnl, unrealized_pnl_percent}`; each position has `ticker, quantity, avg_cost, current_price, price_available, market_value, cost_basis, unrealized_pnl, unrealized_pnl_percent, day_change_percent, weight` (% of invested value, for the heatmap) | |
+| POST | `/api/portfolio/trade` `{ticker, quantity, side}` | `{trade, portfolio}` | 400 insufficient cash/shares, bad symbol, no price yet; 422 bad payload |
+| GET | `/api/portfolio/history?limit=` | `[{total_value, recorded_at}]` oldest first | 422 bad limit |
+| GET | `/api/watchlist` | `[{ticker, added_at, price, ..., day_change_percent}]` (`PriceUpdate.to_dict()` fields, null until priced) | |
+| POST | `/api/watchlist` `{ticker}` | 201 entry | 400 bad symbol, 409 duplicate |
+| DELETE | `/api/watchlist/{ticker}` | 204 | 404 not watched |
+| GET | `/api/health` | `{status, database, market_source, tickers_tracked, tickers_priced}` | |
+| GET | `/api/stream/prices` | SSE (see above) | |
+
+Rules the services enforce: market orders fill at the cached price. Buying averages the
+cost; selling keeps avg_cost; selling to zero deletes the position. A ticker stays priced
+while it's on the watchlist **or** held. Buying an unwatched ticker starts tracking it, and
+selling out of it stops. Every trade records a portfolio snapshot.
+
+Tests: `tests/api/` runs the real app against a temp DB with `FrozenSimulator` (seed prices,
+never moves: AAPL 190, MSFT 420), so amounts can be asserted exactly.
+
 ## Running Tests
 
 ```bash

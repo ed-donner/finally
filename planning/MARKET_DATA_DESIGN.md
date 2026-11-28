@@ -1780,8 +1780,9 @@ Dependencies (`backend/pyproject.toml`, already present): `fastapi`,
 
 ## 18. Implementation Checklist
 
-**Status: steps 1–10 are done.** `backend/app/market/` now matches this document,
-with 145 tests passing at 98% coverage. Step 11 is left for whoever builds the API layer.
+**Status: all steps are done.** `backend/app/market/` matches this document, and step 11
+is wired into `backend/app/main.py` with the DB, portfolio and watchlist API
+(see `backend/CLAUDE.md`).
 
 Apply these changes to the existing `backend/app/market/` package, in this order.
 Each step keeps the test suite green.
