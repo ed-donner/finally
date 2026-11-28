@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.market.models import PriceUpdate
+from app.market.models import PriceUpdate, normalize_ticker
 
 
 class TestPriceUpdate:
@@ -75,3 +75,37 @@ class TestPriceUpdate:
 
         with pytest.raises(AttributeError):
             update.price = 200.00  # Should raise error
+
+
+class TestDailyChange:
+    """session_open and the day_change fields."""
+
+    def test_day_change_from_session_open(self):
+        u = PriceUpdate("AAPL", price=191.20, previous_price=191.15, session_open=190.00)
+        assert u.day_change == 1.2
+        assert u.day_change_percent == 0.6316
+
+    def test_day_change_none_without_session_open(self):
+        u = PriceUpdate("AAPL", price=191.20, previous_price=191.15)
+        assert u.day_change is None
+        assert u.day_change_percent is None
+
+    def test_to_dict_includes_daily_fields(self):
+        d = PriceUpdate("AAPL", 191.2, 191.15, timestamp=1.0, session_open=190.0).to_dict()
+        assert d["session_open"] == 190.0
+        assert d["day_change"] == 1.2
+        assert d["day_change_percent"] == 0.6316
+
+
+class TestNormalizeTicker:
+    @pytest.mark.parametrize(
+        "raw, expected",
+        [("aapl", "AAPL"), ("  msft ", "MSFT"), ("brk.b", "BRK.B"), ("BF-B", "BF-B"), ("V", "V")],
+    )
+    def test_valid(self, raw, expected):
+        assert normalize_ticker(raw) == expected
+
+    @pytest.mark.parametrize("raw", ["", "   ", "$$$", "1ABC", "ABCDEFGHIJK", "AA PL", None])
+    def test_invalid(self, raw):
+        with pytest.raises(ValueError):
+            normalize_ticker(raw)

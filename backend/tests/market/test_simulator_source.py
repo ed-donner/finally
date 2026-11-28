@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from app.market.cache import PriceCache
-from app.market.simulator import SimulatorDataSource
+from app.market.simulator import GBMSimulator, SimulatorDataSource
 
 
 @pytest.mark.asyncio
@@ -136,3 +136,74 @@ class TestSimulatorDataSource:
         # Just verify it starts and stops cleanly
         await asyncio.sleep(0.2)
         await source.stop()
+
+
+@pytest.mark.asyncio
+class TestSimulatorDataSourceV2:
+    """session_open seeding, normalization, guards, dt derivation."""
+
+    async def test_start_sets_session_open(self):
+        cache = PriceCache()
+        source = SimulatorDataSource(cache, update_interval=10)
+        await source.start(["AAPL"])
+        update = cache.get("AAPL")
+        assert update.session_open == 190.0
+        assert update.day_change == 0.0
+        await source.stop()
+
+    async def test_tickers_normalized_and_deduped(self):
+        source = SimulatorDataSource(PriceCache(), update_interval=10)
+        await source.start(["aapl", " AAPL ", "msft"])
+        assert source.get_tickers() == ["AAPL", "MSFT"]
+        await source.add_ticker(" tsla")
+        assert "TSLA" in source.get_tickers()
+        await source.remove_ticker("tsla")
+        assert "TSLA" not in source.get_tickers()
+        await source.stop()
+
+    async def test_double_start_raises(self):
+        source = SimulatorDataSource(PriceCache(), update_interval=10)
+        await source.start(["AAPL"])
+        with pytest.raises(RuntimeError):
+            await source.start(["AAPL"])
+        await source.stop()
+
+    async def test_add_before_start_raises(self):
+        with pytest.raises(RuntimeError):
+            await SimulatorDataSource(PriceCache()).add_ticker("AAPL")
+
+    async def test_add_existing_keeps_session_open(self):
+        cache = PriceCache()
+        source = SimulatorDataSource(cache, update_interval=10)
+        await source.start(["AAPL"])
+        cache.update("AAPL", 200.0)
+        version = cache.version
+        await source.add_ticker("AAPL")  # no-op: must not reseed
+        assert cache.version == version
+        assert cache.get("AAPL").price == 200.0
+        await source.stop()
+
+    async def test_dt_follows_update_interval(self):
+        source = SimulatorDataSource(PriceCache(), update_interval=2.0)
+        await source.start(["AAPL"])
+        assert source._sim._dt == pytest.approx(2.0 / GBMSimulator.TRADING_SECONDS_PER_YEAR)
+        await source.stop()
+
+    async def test_seed_makes_runs_reproducible(self):
+        results = []
+        for _ in range(2):
+            source = SimulatorDataSource(PriceCache(), update_interval=10, seed=11)
+            await source.start(["AAPL", "MSFT"])
+            results.append([source._sim.step() for _ in range(50)])
+            await source.stop()
+        assert results[0] == results[1]
+
+    async def test_no_writes_after_stop(self):
+        cache = PriceCache()
+        source = SimulatorDataSource(cache, update_interval=0.01)
+        await source.start(["AAPL"])
+        await asyncio.sleep(0.05)
+        await source.stop()
+        version = cache.version
+        await asyncio.sleep(0.05)
+        assert cache.version == version

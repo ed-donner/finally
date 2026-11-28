@@ -1,6 +1,9 @@
 """Tests for GBMSimulator."""
 
-from app.market.seed_prices import SEED_PRICES
+import numpy as np
+import pytest
+
+from app.market.seed_prices import DEFAULT_TICKERS, SEED_PRICES, seed_price_for
 from app.market.simulator import GBMSimulator
 
 
@@ -129,3 +132,49 @@ class TestGBMSimulator:
         if '.' in price_str:
             decimal_part = price_str.split('.')[1]
             assert len(decimal_part) <= 2
+
+
+class TestGBMSimulatorV2:
+    """Seeded RNG, full default set, shocks, Cholesky fallback."""
+
+    def test_seeded_runs_are_identical(self):
+        a = GBMSimulator(DEFAULT_TICKERS, rng=np.random.default_rng(7))
+        b = GBMSimulator(DEFAULT_TICKERS, rng=np.random.default_rng(7))
+        assert [a.step() for _ in range(100)] == [b.step() for _ in range(100)]
+
+    def test_full_default_set_has_cholesky_and_stays_positive(self):
+        sim = GBMSimulator(DEFAULT_TICKERS, rng=np.random.default_rng(0), event_probability=0.05)
+        assert sim._cholesky is not None
+        for _ in range(10_000):
+            assert all(p > 0 for p in sim.step().values())
+
+    def test_shock_size_is_two_to_five_percent(self):
+        for seed in range(20):
+            sim = GBMSimulator(
+                ["AAPL"], dt=1e-12, event_probability=1.0, rng=np.random.default_rng(seed)
+            )
+            move = abs(sim.step()["AAPL"] / 190.0 - 1)
+            assert 0.0199 <= move <= 0.0501
+
+    def test_unknown_ticker_seed_is_deterministic(self):
+        sim = GBMSimulator(["PYPL"])
+        assert sim.get_price("PYPL") == seed_price_for("PYPL")
+
+    def test_cholesky_failure_falls_back(self, monkeypatch):
+        def broken(*args, **kwargs):
+            raise np.linalg.LinAlgError("not positive definite")
+
+        monkeypatch.setattr(np.linalg, "cholesky", broken)
+        sim = GBMSimulator(["AAPL", "MSFT"])
+        assert sim._cholesky is None
+        assert set(sim.step()) == {"AAPL", "MSFT"}
+
+    def test_correlated_tech_moves(self):
+        sim = GBMSimulator(["AAPL", "MSFT", "JPM"], event_probability=0.0,
+                           rng=np.random.default_rng(3))
+        series = np.array([[sim._prices[t] for t in ("AAPL", "MSFT", "JPM")]
+                           for _ in range(5000) if sim.step()])
+        returns = np.diff(np.log(series), axis=0)
+        corr = np.corrcoef(returns.T)
+        assert corr[0, 1] == pytest.approx(0.6, abs=0.05)  # tech-tech
+        assert corr[0, 2] == pytest.approx(0.3, abs=0.05)  # cross-sector
