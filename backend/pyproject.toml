@@ -11,6 +11,7 @@ dependencies = [
     "massive>=1.0.0",
     "rich>=13.0.0",
     "python-dotenv>=1.2.1",
+    "litellm>=1.111.0",
 ]
 
 [project.optional-dependencies]

@@ -79,6 +79,8 @@ Endpoints:
 | GET | `/api/watchlist` | `[{ticker, added_at, price, ..., day_change_percent}]` (`PriceUpdate.to_dict()` fields, null until priced) | |
 | POST | `/api/watchlist` `{ticker}` | 201 entry | 400 bad symbol, 409 duplicate |
 | DELETE | `/api/watchlist/{ticker}` | 204 | 404 not watched |
+| POST | `/api/chat` `{message}` | `{id, role, message, actions: {trades[], watchlist_changes[]}, error, created_at, portfolio}`; each action has a `status` (`executed`/`failed`, `added`/`removed`/`unchanged`/`failed`) and `error` when failed | 422 empty message. LLM unavailable → still 200, with `error` set and an apology `message` |
+| GET | `/api/chat/history?limit=50` | `[{id, role, content, actions, created_at}]` oldest first | |
 | GET | `/api/health` | `{status, database, market_source, tickers_tracked, tickers_priced}` | |
 | GET | `/api/stream/prices` | SSE (see above) | |
 
@@ -86,6 +88,17 @@ Rules the services enforce: market orders fill at the cached price. Buying avera
 cost; selling keeps avg_cost; selling to zero deletes the position. A ticker stays priced
 while it's on the watchlist **or** held. Buying an unwatched ticker starts tracking it, and
 selling out of it stops. Every trade records a portfolio snapshot.
+
+AI chat (`app/services/chat.py`) follows PLAN.md §9. It calls LiteLLM → OpenRouter
+(`openrouter/openai/gpt-oss-120b`, Cerebras provider) with `response_format=LLMReply`
+(strict: every field required, empty lists for no actions). The prompt has the system
+prompt, the live account state as JSON, and the last 20 messages; past assistant turns carry
+`[Executed actions: ...]` so the model knows what really happened. Replies are parsed
+leniently: fenced/embedded JSON is accepted, plain text becomes the message, and invalid
+action items are reported as failed without discarding the rest. Actions run through the
+same services as manual trades (watchlist changes first, max 10 of each per reply).
+`LLM_MOCK=true` swaps in a deterministic regex mock ("buy 5 AAPL", "sell 2 shares of MSFT",
+"add PYPL", "remove GOOGL"). Needs `OPENROUTER_API_KEY` otherwise (see `/.env.example`).
 
 Tests: `tests/api/` runs the real app against a temp DB with `FrozenSimulator` (seed prices,
 never moves: AAPL 190, MSFT 420), so amounts can be asserted exactly.

@@ -169,3 +169,36 @@ def tracked_tickers(conn: sqlite3.Connection, user_id: str = DEFAULT_USER) -> li
         if row["ticker"] not in tickers:
             tickers.append(row["ticker"])
     return tickers
+
+
+# --- Chat ---
+
+
+def insert_chat_message(
+    conn: sqlite3.Connection,
+    role: str,
+    content: str,
+    actions: str | None = None,
+    user_id: str = DEFAULT_USER,
+) -> tuple[str, str]:
+    """Store one chat turn. `actions` is a JSON string (null for user messages).
+    Returns (message_id, created_at)."""
+    message_id, ts = new_id(), now_iso()
+    conn.execute(
+        "INSERT INTO chat_messages (id, user_id, role, content, actions, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (message_id, user_id, role, content, actions, ts),
+    )
+    return message_id, ts
+
+
+def list_chat_messages(
+    conn: sqlite3.Connection, limit: int = 50, user_id: str = DEFAULT_USER
+) -> list[sqlite3.Row]:
+    """The most recent `limit` messages, oldest first."""
+    rows = conn.execute(
+        "SELECT id, role, content, actions, created_at FROM chat_messages "
+        "WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        (user_id, limit),
+    ).fetchall()
+    return rows[::-1]

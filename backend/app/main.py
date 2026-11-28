@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from app.db import Database, repository
 from app.db.database import PROJECT_ROOT
 from app.market import MarketDataSource, PriceCache, create_market_data_source, create_stream_router
-from app.routes import portfolio, watchlist
+from app.routes import chat, portfolio, watchlist
 from app.services.portfolio import record_snapshot
 
 # PLAN.md §5: read .env from the project root (Docker passes --env-file instead).
@@ -88,6 +88,7 @@ def create_app(
     app.include_router(create_stream_router(price_cache))
     app.include_router(portfolio.router)
     app.include_router(watchlist.router)
+    app.include_router(chat.router)
 
     @app.get("/api/health", tags=["system"])
     def health() -> dict:
