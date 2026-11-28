@@ -34,21 +34,25 @@ class TestParseSnapshot:
     """parse_snapshot against real massive model objects."""
 
     def test_reads_last_trade_price_and_ns_timestamp(self):
-        assert parse_snapshot(_make_snapshot("AAPL", 190.55)) == ("AAPL", 190.55, TS_S)
+        q = parse_snapshot(_make_snapshot("AAPL", 190.55))
+        assert (q.ticker, q.price, q.timestamp) == ("AAPL", 190.55, TS_S)
+
+    def test_session_open_is_previous_close(self):
+        assert parse_snapshot(_make_snapshot("AAPL", 190.55)).session_open == 188.55
 
     def test_falls_back_to_day_close_without_last_trade(self):
         snap = TickerSnapshot.from_dict(
             {"ticker": "AAPL", "updated": TS_NS, "day": {"c": 190.5}, "prevDay": {"c": 189.3}}
         )
-        assert parse_snapshot(snap) == ("AAPL", 190.5, TS_S)
+        q = parse_snapshot(snap)
+        assert (q.price, q.timestamp, q.session_open) == (190.5, TS_S, 189.3)
 
     def test_falls_back_to_prev_close_when_day_is_zero(self):
         # Snapshot data resets overnight; zero fields mean "missing"
         snap = TickerSnapshot.from_dict(
             {"ticker": "AAPL", "day": {"c": 0}, "prevDay": {"c": 189.3}}
         )
-        ticker, price, _ = parse_snapshot(snap)
-        assert (ticker, price) == ("AAPL", 189.3)
+        assert parse_snapshot(snap).price == 189.3
 
     def test_no_price_returns_none(self):
         assert parse_snapshot(TickerSnapshot.from_dict({"ticker": "ZZZZ"})) is None
@@ -56,11 +60,98 @@ class TestParseSnapshot:
     def test_no_ticker_returns_none(self):
         assert parse_snapshot(TickerSnapshot.from_dict({"lastTrade": {"p": 1.0}})) is None
 
+    def test_lowercase_ticker_uppercased(self):
+        assert parse_snapshot(_make_snapshot("aapl", 190.0)).ticker == "AAPL"
+
     def test_millisecond_timestamp_also_handled(self):
         snap = TickerSnapshot.from_dict(
             {"ticker": "AAPL", "lastTrade": {"p": 190.0, "t": 1707580800000}}
         )
-        assert parse_snapshot(snap)[2] == TS_S
+        assert parse_snapshot(snap).timestamp == TS_S
+
+
+class FakeClient:
+    """Stands in for massive.RESTClient; returns real TickerSnapshot objects."""
+
+    def __init__(self, payloads=None, error=None):
+        self.payloads = payloads or []
+        self.error = error
+        self.calls: list[list[str]] = []
+        self.before_return = None  # optional hook, simulates work during the HTTP call
+
+    def get_snapshot_all(self, market_type, tickers):
+        self.calls.append(list(tickers))
+        if self.before_return:
+            self.before_return()
+        if self.error:
+            raise self.error
+        return [_make_snapshot(t, p) for t, p in self.payloads]
+
+
+@pytest.mark.asyncio
+class TestMassivePolling:
+    """Polling behavior with an injected fake client."""
+
+    async def test_start_sets_daily_change(self):
+        cache = PriceCache()
+        src = MassiveDataSource("k", cache, poll_interval=60, client=FakeClient([("AAPL", 190.55)]))
+        await src.start(["AAPL"])
+        update = cache.get("AAPL")
+        assert update.session_open == 188.55
+        assert update.day_change_percent == round((190.55 - 188.55) / 188.55 * 100, 4)
+        await src.stop()
+
+    async def test_double_start_raises(self):
+        src = MassiveDataSource("k", PriceCache(), poll_interval=60, client=FakeClient())
+        await src.start(["AAPL"])
+        with pytest.raises(RuntimeError):
+            await src.start(["AAPL"])
+        await src.stop()
+
+    async def test_unchanged_snapshot_does_not_bump_version(self):
+        cache = PriceCache()
+        src = MassiveDataSource("k", cache, poll_interval=60, client=FakeClient([("AAPL", 190.0)]))
+        src._tickers = ["AAPL"]
+        await src._poll_once()
+        version = cache.version
+        await src._poll_once()  # identical price and timestamp (e.g. market closed)
+        assert cache.version == version
+
+    async def test_ticker_removed_mid_poll_not_resurrected(self):
+        cache = PriceCache()
+        client = FakeClient([("AAPL", 190.0)])
+        src = MassiveDataSource("k", cache, poll_interval=60, client=client)
+        src._tickers = ["AAPL"]
+        client.before_return = lambda: src._tickers.remove("AAPL")
+        await src._poll_once()
+        assert "AAPL" not in cache
+
+    async def test_failures_increment_and_reset(self):
+        client = FakeClient([("AAPL", 190.0)], error=RuntimeError("429"))
+        src = MassiveDataSource("k", PriceCache(), poll_interval=60, client=client)
+        src._tickers = ["AAPL"]
+        await src._poll_once()
+        await src._poll_once()
+        assert src._failures == 2
+        client.error = None
+        await src._poll_once()
+        assert src._failures == 0
+
+    async def test_missing_symbol_warned_once(self, caplog):
+        client = FakeClient([("AAPL", 190.0)])
+        src = MassiveDataSource("k", PriceCache(), poll_interval=60, client=client)
+        src._tickers = ["AAPL", "NOPE"]
+        await src._poll_once()
+        await src._poll_once()
+        assert sum("NOPE" in r.getMessage() for r in caplog.records) == 1
+
+    async def test_poll_sends_copy_of_tickers(self):
+        client = FakeClient()
+        src = MassiveDataSource("k", PriceCache(), poll_interval=60, client=client)
+        src._tickers = ["AAPL"]
+        await src._poll_once()
+        assert client.calls == [["AAPL"]]
+        assert client.calls[0] is not src._tickers
 
 
 @pytest.mark.asyncio

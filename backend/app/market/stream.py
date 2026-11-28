@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncGenerator
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable
 
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
@@ -14,74 +15,62 @@ from .cache import PriceCache
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/stream", tags=["streaming"])
+SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",  # disable proxy buffering (nginx etc.)
+}
 
 
-def create_stream_router(price_cache: PriceCache) -> APIRouter:
-    """Create the SSE streaming router with a reference to the price cache.
-
-    This factory pattern lets us inject the PriceCache without globals.
-    """
+def create_stream_router(
+    price_cache: PriceCache,
+    interval: float = 0.5,
+    heartbeat: float = 15.0,
+) -> APIRouter:
+    """Build a fresh router exposing GET /api/stream/prices."""
+    router = APIRouter(prefix="/api/stream", tags=["streaming"])
 
     @router.get("/prices")
     async def stream_prices(request: Request) -> StreamingResponse:
-        """SSE endpoint for live price updates.
-
-        Streams all tracked ticker prices every ~500ms. The client connects
-        with EventSource and receives events in the format:
-
-            data: {"AAPL": {"ticker": "AAPL", "price": 190.50, ...}, ...}
-
-        Includes a retry directive so the browser auto-reconnects on
-        disconnection (EventSource built-in behavior).
-        """
+        client = request.client.host if request.client else "unknown"
         return StreamingResponse(
-            _generate_events(price_cache, request),
+            generate_price_events(
+                price_cache, request.is_disconnected, interval, heartbeat, client
+            ),
             media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",  # Disable nginx buffering if proxied
-            },
+            headers=SSE_HEADERS,
         )
 
     return router
 
 
-async def _generate_events(
+async def generate_price_events(
     price_cache: PriceCache,
-    request: Request,
+    is_disconnected: Callable[[], Awaitable[bool]],
     interval: float = 0.5,
+    heartbeat: float = 15.0,
+    client: str = "unknown",
 ) -> AsyncGenerator[str, None]:
-    """Async generator that yields SSE-formatted price events.
-
-    Sends all prices every `interval` seconds. Stops when the client
-    disconnects (detected via request.is_disconnected()).
-    """
-    # Tell the client to retry after 1 second if the connection drops
+    """Yield SSE frames: a full price snapshot whenever the cache version changes."""
+    logger.info("SSE client connected: %s", client)
     yield "retry: 1000\n\n"
 
     last_version = -1
-    client_ip = request.client.host if request.client else "unknown"
-    logger.info("SSE client connected: %s", client_ip)
-
+    last_sent = time.monotonic()
     try:
-        while True:
-            # Check for client disconnect
-            if await request.is_disconnected():
-                logger.info("SSE client disconnected: %s", client_ip)
-                break
-
-            current_version = price_cache.version
-            if current_version != last_version:
-                last_version = current_version
-                prices = price_cache.get_all()
-
-                if prices:
-                    data = {ticker: update.to_dict() for ticker, update in prices.items()}
-                    payload = json.dumps(data)
-                    yield f"data: {payload}\n\n"
-
+        while not await is_disconnected():
+            version, prices = price_cache.snapshot()
+            now = time.monotonic()
+            if version != last_version:
+                last_version = version
+                payload = json.dumps(
+                    {t: u.to_dict() for t, u in prices.items()}, separators=(",", ":")
+                )
+                yield f"id: {version}\ndata: {payload}\n\n"
+                last_sent = now
+            elif now - last_sent >= heartbeat:
+                yield ": keep-alive\n\n"
+                last_sent = now
             await asyncio.sleep(interval)
-    except asyncio.CancelledError:
-        logger.info("SSE stream cancelled for: %s", client_ip)
+    finally:  # runs on disconnect, cancellation (server shutdown) and errors
+        logger.info("SSE client disconnected: %s", client)

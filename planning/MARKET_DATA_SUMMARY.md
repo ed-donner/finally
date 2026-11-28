@@ -1,6 +1,6 @@
 # Market Data Backend — Summary
 
-**Status:** Complete, tested, reviewed, all issues resolved.
+**Status:** Complete, tested, reviewed. Updated to v2 of `MARKET_DATA_DESIGN.md` (Massive parsing fix, daily change %, review follow-ups).
 
 ## What Was Built
 
@@ -25,13 +25,13 @@ MarketDataSource (ABC)
 
 | File | Purpose |
 |------|---------|
-| `models.py` | `PriceUpdate` — immutable frozen dataclass (ticker, price, previous_price, timestamp, change, direction) |
+| `models.py` | `PriceUpdate` — immutable frozen dataclass (ticker, price, previous_price, timestamp, session_open; derived change, direction, day_change, day_change_percent) + `normalize_ticker()` |
 | `interface.py` | `MarketDataSource` — abstract base class defining `start/stop/add_ticker/remove_ticker/get_tickers` |
-| `cache.py` | `PriceCache` — thread-safe price store with version counter for SSE change detection |
-| `seed_prices.py` | Realistic seed prices, per-ticker GBM params (drift/volatility), correlation groups |
+| `cache.py` | `PriceCache` — thread-safe price store with version counter (bumped on update and removal) and atomic `snapshot()` |
+| `seed_prices.py` | `DEFAULT_TICKERS`, seed prices, per-ticker GBM params, correlation groups, deterministic `seed_price_for()` |
 | `simulator.py` | `GBMSimulator` (Geometric Brownian Motion with Cholesky-correlated moves) + `SimulatorDataSource` |
-| `massive_client.py` | `MassiveDataSource` — REST polling client for Polygon.io via the `massive` package |
-| `factory.py` | `create_market_data_source()` — selects simulator or Massive based on `MASSIVE_API_KEY` env var |
+| `massive_client.py` | `parse_snapshot()` + `MassiveDataSource` — REST polling client for Polygon.io via the `massive` package |
+| `factory.py` | `create_market_data_source()` — selects simulator or Massive based on `MASSIVE_API_KEY`; `MASSIVE_POLL_INTERVAL` sets the poll rate |
 | `stream.py` | `create_stream_router()` — FastAPI SSE endpoint factory using version-based change detection |
 
 ### Key Design Decisions
@@ -44,18 +44,19 @@ MarketDataSource (ABC)
 
 ## Test Suite
 
-**73 tests, all passing.** 6 test modules in `backend/tests/market/`.
+**145 tests, all passing; 98% coverage.** 9 test modules in `backend/tests/market/`
+(`test_models`, `test_cache`, `test_seed_prices`, `test_simulator`, `test_simulator_source`,
+`test_massive`, `test_factory`, `test_stream`). Massive tests build snapshots with the real
+`TickerSnapshot.from_dict` instead of `MagicMock`, so wrong attribute names fail the tests.
 
-| Module | Tests | Coverage |
-|--------|-------|----------|
-| test_models.py | 11 | models.py: 100% |
-| test_cache.py | 13 | cache.py: 100% |
-| test_simulator.py | 17 | simulator.py: 98% |
-| test_simulator_source.py | 10 | (integration tests) |
-| test_factory.py | 7 | factory.py: 100% |
-| test_massive.py | 13 | massive_client.py: 56% (expected — API methods mocked) |
+## v2 Update
 
-Overall coverage: 84%.
+- **Bug fixed:** the Massive poller read `last_trade.timestamp`, which doesn't exist (it is
+  `sip_timestamp`, in nanoseconds), so real prices never reached the cache.
+- **Daily change %:** `session_open` = seed price (simulator) or previous close (Massive).
+- Ticker normalization, removal bumps cache version, SSE keep-alive and `id:` lines,
+  router built per call, seeded/deterministic simulator, Massive backoff and mid-poll
+  removal guard. Full list: `MARKET_DATA_DESIGN.md` §2.
 
 ## Code Review & Fixes Applied
 
@@ -87,11 +88,13 @@ from app.market import PriceCache, create_market_data_source
 
 # Startup
 cache = PriceCache()
+# tickers = watchlist ∪ positions (DEFAULT_TICKERS on first run)
 source = create_market_data_source(cache)  # Reads MASSIVE_API_KEY
 await source.start(["AAPL", "GOOGL", "MSFT", ...])
 
 # Read prices
 update = cache.get("AAPL")          # PriceUpdate or None
+update.day_change_percent           # daily change % for the watchlist
 price = cache.get_price("AAPL")     # float or None
 all_prices = cache.get_all()        # dict[str, PriceUpdate]
 

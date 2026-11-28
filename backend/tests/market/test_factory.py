@@ -77,3 +77,28 @@ class TestFactory:
 
         assert isinstance(source, MassiveDataSource)
         assert source._cache is cache
+
+
+class TestFactoryEnv:
+    """Explicit env mapping and MASSIVE_POLL_INTERVAL."""
+
+    def test_env_mapping_overrides_os_environ(self):
+        with patch.dict(os.environ, {"MASSIVE_API_KEY": "real"}):
+            source = create_market_data_source(PriceCache(), env={})
+        assert isinstance(source, SimulatorDataSource)
+
+    def test_default_poll_interval(self):
+        source = create_market_data_source(PriceCache(), env={"MASSIVE_API_KEY": "k"})
+        assert source._interval == 15.0
+
+    def test_custom_poll_interval(self):
+        env = {"MASSIVE_API_KEY": "k", "MASSIVE_POLL_INTERVAL": "5"}
+        assert create_market_data_source(PriceCache(), env=env)._interval == 5.0
+
+    def test_poll_interval_has_minimum(self):
+        env = {"MASSIVE_API_KEY": "k", "MASSIVE_POLL_INTERVAL": "0.1"}
+        assert create_market_data_source(PriceCache(), env=env)._interval == 1.0
+
+    def test_invalid_poll_interval_uses_default(self):
+        env = {"MASSIVE_API_KEY": "k", "MASSIVE_POLL_INTERVAL": "fast"}
+        assert create_market_data_source(PriceCache(), env=env)._interval == 15.0
