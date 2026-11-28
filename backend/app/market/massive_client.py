@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from typing import Any
 
 from massive import RESTClient
 from massive.rest.models import SnapshotMarketType
@@ -12,6 +14,61 @@ from .cache import PriceCache
 from .interface import MarketDataSource
 
 logger = logging.getLogger(__name__)
+
+
+def _to_seconds(ts: int | float | None) -> float | None:
+    """Convert a Massive epoch timestamp to Unix seconds, detecting the unit by size.
+
+    Snapshot trade and `updated` timestamps are nanoseconds; bar timestamps are ms.
+    """
+    if not isinstance(ts, (int, float)) or ts <= 0:
+        return None
+    if ts > 1e17:  # nanoseconds (~1.7e18 today)
+        return ts / 1e9
+    if ts > 1e14:  # microseconds
+        return ts / 1e6
+    if ts > 1e11:  # milliseconds
+        return ts / 1e3
+    return float(ts)
+
+
+def _first_positive(*values: Any) -> float | None:
+    """Return the first value that is a positive number, else None."""
+    for value in values:
+        if isinstance(value, (int, float)) and value > 0:
+            return float(value)
+    return None
+
+
+def parse_snapshot(snap: Any) -> tuple[str, float, float] | None:
+    """Extract (ticker, price, timestamp_seconds) from a massive TickerSnapshot.
+
+    Attribute names follow massive.rest.models: the trade time is
+    `last_trade.sip_timestamp` (nanoseconds) — LastTrade has no `timestamp`.
+    Price falls back from the last trade to the minute bar, day bar and previous
+    close, since sub-objects can be missing (e.g. pre-market). Returns None if
+    the snapshot has no usable price.
+    """
+    ticker = getattr(snap, "ticker", None)
+    if not ticker:
+        return None
+
+    last_trade = getattr(snap, "last_trade", None)
+    price = _first_positive(
+        getattr(last_trade, "price", None),
+        getattr(getattr(snap, "min", None), "close", None),
+        getattr(getattr(snap, "day", None), "close", None),
+        getattr(getattr(snap, "prev_day", None), "close", None),
+    )
+    if price is None:
+        return None
+
+    timestamp = (
+        _to_seconds(getattr(last_trade, "sip_timestamp", None))
+        or _to_seconds(getattr(snap, "updated", None))
+        or time.time()
+    )
+    return ticker.upper(), price, timestamp
 
 
 class MassiveDataSource(MarketDataSource):
@@ -97,22 +154,16 @@ class MassiveDataSource(MarketDataSource):
             snapshots = await asyncio.to_thread(self._fetch_snapshots)
             processed = 0
             for snap in snapshots:
-                try:
-                    price = snap.last_trade.price
-                    # Massive timestamps are Unix milliseconds → convert to seconds
-                    timestamp = snap.last_trade.timestamp / 1000.0
-                    self._cache.update(
-                        ticker=snap.ticker,
-                        price=price,
-                        timestamp=timestamp,
-                    )
-                    processed += 1
-                except (AttributeError, TypeError) as e:
+                parsed = parse_snapshot(snap)
+                if parsed is None:
                     logger.warning(
-                        "Skipping snapshot for %s: %s",
+                        "Skipping snapshot with no usable price: %s",
                         getattr(snap, "ticker", "???"),
-                        e,
                     )
+                    continue
+                ticker, price, timestamp = parsed
+                self._cache.update(ticker=ticker, price=price, timestamp=timestamp)
+                processed += 1
             logger.debug("Massive poll: updated %d/%d tickers", processed, len(self._tickers))
 
         except Exception as e:
