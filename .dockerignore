@@ -1,0 +1,40 @@
+# Secrets and local state
+.env
+.env.*
+!.env.example
+db/
+*.db
+*.sqlite3
+
+# VCS / editor / agent files
+.git
+.github
+.claude
+.vscode
+.idea
+.DS_Store
+
+# Node / Next.js
+**/node_modules
+frontend/.next
+frontend/out
+frontend/coverage
+npm-debug.log*
+
+# Python
+**/.venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/.coverage
+**/htmlcov
+backend/static
+
+# Tests, docs, scripts (not needed in the image)
+test/
+test-results/
+playwright-report/
+planning/
+scripts/
