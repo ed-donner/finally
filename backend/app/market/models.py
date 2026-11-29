@@ -14,6 +14,9 @@ class PriceUpdate:
     price: float
     previous_price: float
     timestamp: float = field(default_factory=time.time)  # Unix seconds
+    # First price the cache saw for this ticker (None only for hand-built instances,
+    # in which case `price` is used as the session open).
+    session_open: float | None = None
 
     @property
     def change(self) -> float:
@@ -42,6 +45,7 @@ class PriceUpdate:
             "ticker": self.ticker,
             "price": self.price,
             "previous_price": self.previous_price,
+            "session_open": self.session_open if self.session_open is not None else self.price,
             "timestamp": self.timestamp,
             "change": self.change,
             "change_percent": self.change_percent,
