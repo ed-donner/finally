@@ -4,7 +4,7 @@
 JSON shapes). This file pins down **who owns what** and the **internal Python interfaces** between
 team members so everyone can build in parallel without waiting on each other.
 
-All work happens in one shared working tree: `/Users/ucio/Desktop/Projekty/finally/finally-fix`
+All work happens in one shared working tree: `/Users/ucio/Desktop/Projekty/finally`
 (branch `agent-teams`). Edit only files you own. If you need a change in someone else's area, send
 them a message (SendMessage) — don't edit it yourself. Don't commit; the lead commits.
 
