@@ -4,7 +4,7 @@ An AI-powered trading workstation that streams live market data, lets you trade 
 
 Built entirely by coding agents as the capstone project for an agentic AI coding course.
 
-> **Status:** the market data subsystem (`backend/app/market/`) is complete. The rest of the platform is in progress. See [`planning/PLAN.md`](planning/PLAN.md).
+> **Status:** feature-complete per [`planning/PLAN.md`](planning/PLAN.md) — backend, frontend, LLM chat, Docker and E2E tests (`test/`). Team ownership and internal contracts: [`planning/TEAM.md`](planning/TEAM.md).
 
 ## Features
 
@@ -26,16 +26,28 @@ Built entirely by coding agents as the capstone project for an agentic AI coding
 
 Everything runs in one Docker container on port 8000.
 
-## Quick Start
+## Running
+
+Requires Docker. Everything runs in one container on port 8000.
 
 ```bash
-cp .env.example .env          # add OPENROUTER_API_KEY for AI chat
+cp .env.example .env          # add OPENROUTER_API_KEY for AI chat (optional)
 ./scripts/start_mac.sh        # Windows: scripts\start_windows.ps1
 # open http://localhost:8000
-./scripts/stop_mac.sh         # data persists in the finally-data volume
+./scripts/stop_mac.sh         # Windows: scripts\stop_windows.ps1
 ```
 
-Pass `--build` (`-Build` on Windows) to rebuild the image and `--no-open` (`-NoOpen`) to skip opening the browser.
+The start script builds the `finally` image on first run, replaces any existing `finally` container, and opens the browser. Pass `--build` (`-Build`) to force a rebuild and `--no-open` (`-NoOpen`) to skip the browser. Both scripts are safe to re-run.
+
+The SQLite database lives in the named volume `finally-data`, so portfolio and chat history survive restarts and rebuilds. `docker volume rm finally-data` resets to a fresh $10k account.
+
+Equivalent manual commands:
+
+```bash
+docker build -t finally .
+docker run -d --name finally -v finally-data:/app/db -p 8000:8000 --env-file .env finally
+curl http://localhost:8000/api/health   # {"status":"ok"}
+```
 
 ## Environment Variables
 
