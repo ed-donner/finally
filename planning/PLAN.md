@@ -94,6 +94,9 @@ finally/
 │   └── db/                   # Schema SQL + seed logic (source code, NOT the database file)
 ├── planning/                 # Project-wide documentation for agents
 │   ├── PLAN.md               # This document
+│   ├── MASSIVE_API.md        # Massive REST API reference (endpoints, plans, code examples)
+│   ├── MARKET_INTERFACE.md   # Market data interface, price cache, SSE, Massive source design
+│   ├── MARKET_SIMULATOR.md   # Simulator model, parameters and code structure
 │   └── ...                   # Additional agent reference docs
 ├── scripts/
 │   ├── start_mac.sh          # Launch Docker container (macOS/Linux)
@@ -130,9 +133,11 @@ OPENROUTER_API_KEY=your-openrouter-api-key-here
 
 # Optional: Massive (Polygon.io) API key for real market data
 # If not set, the built-in market simulator is used (recommended for most users)
+# A free (Basic) key gives end-of-day prices only; live prices need Starter or above
 MASSIVE_API_KEY=
 
-# Optional: Massive poll interval in seconds (default 15, suits the free tier)
+# Optional: Massive snapshot poll interval in seconds (default 15; paid plans only,
+# a free key ignores it and refreshes end-of-day prices hourly)
 MASSIVE_POLL_SECONDS=15
 
 # Optional: Set to "true" for deterministic mock LLM responses (testing)
@@ -159,6 +164,8 @@ DB_PATH=
 ### Two Implementations, One Interface
 
 Both the simulator and the Massive client implement the same abstract interface. The backend selects which to use based on the environment variable. All downstream code (SSE streaming, price cache, frontend) is agnostic to the source.
+
+The detailed design is in three companion docs: `MARKET_INTERFACE.md` (interface, price cache, SSE, wiring), `MARKET_SIMULATOR.md` (simulator) and `MASSIVE_API.md` (Massive endpoints). This section stays the requirement; where a companion doc disagrees, this section wins.
 
 **Build the simulator first.** The Massive client is a stretch goal, built after the core app works end-to-end, behind the same interface.
 
@@ -189,9 +196,13 @@ All ticker input (watchlist adds, trades, LLM actions) is trimmed and uppercased
 
 ### Massive API (Optional, Stretch Goal)
 
-- REST API polling (not WebSocket) — simpler, works on all tiers
-- Uses the multi-ticker snapshot endpoint: **one call per poll** covering all priced tickers
-- Poll interval from `MASSIVE_POLL_SECONDS` (default 15 for the free tier's 5 calls/min; paid tiers can use 2–15)
+- REST API polling (not WebSocket) — simpler; WebSockets aren't on the free tier
+- Base URL `https://api.massive.com`, key sent as `Authorization: Bearer <key>`, called with async `httpx` (the official SDK is synchronous and would block the event loop)
+- **Plan matters.** The free Basic plan (5 calls/min) has **no snapshot endpoint and only end-of-day data**. Starter and Developer get 15-minute delayed snapshots; Advanced and above are real-time. Paid plans have no per-minute call limit.
+- The source picks one of two modes at startup:
+  - **Snapshot mode** (Starter and above): the multi-ticker snapshot endpoint, **one call per poll** covering all priced tickers, every `MASSIVE_POLL_SECONDS` (default 15). Price = last trade, else the latest minute bar close, else the day close, else the previous close. `session_open` = previous close.
+  - **End-of-day mode** (free key; chosen when the snapshot call returns 403): the daily market summary endpoint returns every ticker's bar for one date in one call. Price = the latest session's close, `session_open` = the session before's close. Refreshed hourly; prices don't move during the day, so nothing flashes. Adding a ticker is looked up in the stored day's results, with no extra call.
+- On a 429 the poll interval backs off (doubling, up to 5 minutes). A failed poll leaves the cache unchanged.
 - Parses the REST response into the same format as the simulator
 - Between polls, SSE keeps pushing every ~500ms, re-sending the cached values
 
@@ -200,7 +211,7 @@ All ticker input (watchlist adds, trades, LLM actions) is trimmed and uppercased
 - A single background task (simulator or Massive poller) writes to an in-memory price cache
 - For each ticker the cache holds: `price`, `previous_price` (the prior update), `session_open`, and `timestamp`
 - Only an actual update to a ticker changes its entry. A ticker the simulator doesn't move this tick (or that a Massive poll returns unchanged) keeps its `price`, `previous_price` and `timestamp` as they were, so `direction` keeps reporting the last real move. On an update, `previous_price` becomes the old `price` and `timestamp` becomes the update time.
-- **`session_open`** is the baseline for "daily change %": the seed price for the simulator (set when the ticker is first priced), and the previous day's close for Massive
+- **`session_open`** is the baseline for "daily change %": the seed price for the simulator (set when the ticker is first priced), and the previous session's close for Massive (in both modes)
 - SSE streams read from this cache and push updates to connected clients
 - This architecture supports future multi-user scenarios without changes to the data layer
 

@@ -41,3 +41,50 @@ A record of the prompts used to build FinAlly with coding agents, in order.
 11. > commit all the changes and new files and afterwards you don't need to review the PROMPT.md file
 
     (Committed all pending changes on the `start` branch. From now on, reviews skip PROMPTS.md.)
+
+## Docs: README (2026-11-29)
+
+12. > please make a concise README.md for the projecty
+
+    (Rewrote README.md: overview, status, features, stack, quick start, layout, doc links.)
+
+## Environment: WSL2 check (2026-11-30)
+
+13. > can you check whether the WSL2 is available in my computer
+
+    (WSL2 is installed: default distro Ubuntu on version 2, plus docker-desktop.)
+
+14. > do i need to install vs code in wsl if i want to develop project in the same way I am working?
+
+    (No: keep VS Code on Windows and connect to Ubuntu with the WSL extension; install Claude Code inside WSL.)
+
+15. > how to install those tools in ubuntu?
+
+    (Gave Ubuntu install commands for git, uv/Python 3.12, Node 22 via nvm, Claude Code, and the Docker check.)
+
+16. > how to install gh
+
+    (Gave GitHub CLI install steps for Ubuntu/WSL (official apt repo) and Windows (winget), then `gh auth login`.)
+
+17. > I installed gh but when I open another terminal in the vs code the command was not recognised. but when I open external terminal it worked what's the problem?
+
+    (VS Code terminals inherit the PATH VS Code had at launch; fully restart VS Code or refresh PATH in the session.)
+
+## Planning: market data research (2026-12-01)
+
+18. > please carry out comprehensive research and write 3 documents to the planning directory.
+    > Research the API from Massive(formerly Polygon.io) for retrieving realtime and end of day prices for multiple tickers.
+    > Write documentation with code examples in MASSIVE_API.md.
+    > Use that to design the unified Python API that we should use in this project for retrieving stock prices that uses the Massive API if MASSIVE_API_KEY is set otherwise use a simulator; document this in MARKET_INTERFACE.md.
+    > Finally, document the approach for the simulator in MARKET_SIMULATOR.md.
+    > This is the approach and code structure for simulating stock prices.
+
+    (Wrote planning/MASSIVE_API.md, MARKET_INTERFACE.md and MARKET_SIMULATOR.md. Found that Massive's free tier has no snapshot endpoint and only end-of-day data, so the interface adds an end-of-day fallback mode.)
+
+19. > please update the PLAN.md
+
+    (Updated PLAN.md from the market data research: listed the three new docs in §4 and §6, corrected the free-tier note in §5, and rewrote the Massive section in §6 with the plan limits and the snapshot / end-of-day modes.)
+
+20. > okay commit all the files
+
+    (Committed all pending changes on the `start` branch, including the three market data docs.)
