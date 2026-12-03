@@ -107,3 +107,7 @@ A record of the prompts used to build FinAlly with coding agents, in order.
 24. > please add the prompt to docs/PROMPTS.md whenever it is added
 
     (Added a UserPromptSubmit hook, `.claude/hooks/log-prompt.sh`, that appends every prompt here as the next numbered entry; backfilled prompts 21–24.)
+
+25. > create a pr for this
+
+    (dgkwon/finally#2 had already merged without the hook, so the hook goes in its own PR.)
