@@ -88,3 +88,22 @@ A record of the prompts used to build FinAlly with coding agents, in order.
 20. > okay commit all the files
 
     (Committed all pending changes on the `start` branch, including the three market data docs.)
+
+## Planning: market data design (2026-12-03)
+
+21. > Please read all the documents in the planning directory. Then design the market data backend in detail.
+    > Write a new document called MARKET_DATA_DESIGN.md that has code snippets and examples to implement all the market data functionality(unified API, simulator, Massive API)
+
+    (Wrote planning/MARKET_DATA_DESIGN.md with full code for every market data module, validated against a 35-test suite before writing. Closes 12 gaps found in MARKET_INTERFACE.md.)
+
+22. > I can't see the generated file in my repository dgkwon/finally
+
+    (The file was on branch `claude/kind-feynman-e24pl3`, not `main`.)
+
+23. > please create a pr
+
+    (Opened dgkwon/finally#2 to merge the design doc into `main`.)
+
+24. > please add the prompt to docs/PROMPTS.md whenever it is added
+
+    (Added a UserPromptSubmit hook, `.claude/hooks/log-prompt.sh`, that appends every prompt here as the next numbered entry; backfilled prompts 21–24.)
