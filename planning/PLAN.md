@@ -12,7 +12,7 @@ This is the capstone project for an agentic AI coding course. It is built entire
 
 ### First Launch
 
-The user runs a single Docker command (or a provided start script). A browser opens to `http://localhost:8000`. No login, no signup. They immediately see:
+The user runs `docker compose up -d` and opens `http://localhost:8000`. No login, no signup. They immediately see:
 
 - A watchlist of 10 default tickers with live-updating prices in a grid
 - $10,000 in virtual cash
@@ -76,7 +76,7 @@ The user runs a single Docker command (or a provided start script). A browser op
 | SSE over WebSockets | One-way push is all we need; simpler, no bidirectional complexity, universal browser support |
 | Static Next.js export | Single origin, no CORS issues, one port, one container, simple deployment |
 | SQLite over Postgres | No auth = no multi-user = no need for a database server; self-contained, zero config |
-| Single Docker container | Students run one command; no docker-compose for production, no service orchestration |
+| Single Docker container | Students run one command (`docker compose up -d`); one service, no multi-service orchestration |
 | uv for Python | Fast, modern Python project management; reproducible lockfile; what students should learn |
 | Market orders only | Eliminates order book, limit order logic, partial fills — dramatically simpler portfolio math |
 
@@ -92,16 +92,11 @@ finally/
 ├── planning/                 # Project-wide documentation for agents
 │   ├── PLAN.md               # This document
 │   └── ...                   # Additional agent reference docs
-├── scripts/
-│   ├── start_mac.sh          # Launch Docker container (macOS/Linux)
-│   ├── stop_mac.sh           # Stop Docker container (macOS/Linux)
-│   ├── start_windows.ps1     # Launch Docker container (Windows PowerShell)
-│   └── stop_windows.ps1      # Stop Docker container (Windows PowerShell)
-├── test/                     # Playwright E2E tests + docker-compose.test.yml
+├── test/                     # Playwright E2E tests (run from the host)
 ├── db/                       # Volume mount target (SQLite file lives here at runtime)
 │   └── .gitkeep              # Directory exists in repo; finally.db is gitignored
 ├── Dockerfile                # Multi-stage build (Node → Python)
-├── docker-compose.yml        # Optional convenience wrapper
+├── docker-compose.yml        # The one way to start/stop the app
 ├── .env                      # Environment variables (gitignored, .env.example committed)
 └── .gitignore
 ```
@@ -110,11 +105,10 @@ finally/
 
 - **`frontend/`** is a self-contained Next.js project. It knows nothing about Python. It talks to the backend via `/api/*` endpoints and `/api/stream/*` SSE endpoints. Internal structure is up to the Frontend Engineer agent.
 - **`backend/`** is a self-contained uv project with its own `pyproject.toml`. It owns all server logic including database initialization, schema, seed data, API routes, SSE streaming, market data, and LLM integration. Internal structure is up to the Backend/Market Data agents.
-- **`backend/db/`** contains schema SQL definitions and seed logic. The backend lazily initializes the database on first request — creating tables and seeding default data if the SQLite file doesn't exist or is empty.
-- **`db/`** at the top level is the runtime volume mount point. The SQLite file (`db/finally.db`) is created here by the backend and persists across container restarts via Docker volume.
+- **`backend/db/`** contains schema SQL definitions and seed logic. The backend initializes the database on startup (see §7) — creating tables and seeding default data if the SQLite file doesn't exist or is empty.
+- **`db/`** at the top level is the runtime mount point. The SQLite file (`db/finally.db`) is created here by the backend and persists across container restarts because `docker-compose.yml` bind-mounts `./db` into the container.
 - **`planning/`** contains project-wide documentation, including this plan. All agents reference files here as the shared contract.
-- **`test/`** contains Playwright E2E tests and supporting infrastructure (e.g., `docker-compose.test.yml`). Unit tests live within `frontend/` and `backend/` respectively, following each framework's conventions.
-- **`scripts/`** contains start/stop scripts that wrap Docker commands.
+- **`test/`** contains Playwright E2E tests, run from the host against the app container. Unit tests live within `frontend/` and `backend/` respectively, following each framework's conventions.
 
 ---
 
@@ -130,6 +124,10 @@ MASSIVE_API_KEY=
 
 # Optional: Set to "true" for deterministic mock LLM responses (testing)
 LLM_MOCK=false
+
+# Optional: SQLite file location. Default: /app/db/finally.db in Docker;
+# ../db/finally.db (the repo-root db/ folder) when run from backend/
+DB_PATH=
 ```
 
 ### Behavior
@@ -137,7 +135,7 @@ LLM_MOCK=false
 - If `MASSIVE_API_KEY` is set and non-empty → backend uses Massive REST API for market data
 - If `MASSIVE_API_KEY` is absent or empty → backend uses the built-in market simulator
 - If `LLM_MOCK=true` → backend returns deterministic mock LLM responses (for E2E tests)
-- The backend reads `.env` from the project root (mounted into the container or read via docker `--env-file`)
+- The backend reads `.env` from the project root (loaded into the container via `env_file` in `docker-compose.yml`)
 
 ---
 
@@ -159,15 +157,28 @@ Both the simulator and the Massive client implement the same abstract interface.
 ### Massive API (Optional)
 
 - REST API polling (not WebSocket) — simpler, works on all tiers
-- Polls for the union of all watched tickers on a configurable interval
+- Polls for all tracked tickers on a configurable interval
 - Free tier (5 calls/min): poll every 15 seconds
 - Paid tiers: poll every 2-15 seconds depending on tier
 - Parses REST response into the same format as the simulator
 
+### Supported Tickers (real tickers only)
+
+Only real tickers can be added to the watchlist or traded, by the user or by the AI.
+
+- **Simulator mode:** `seed_prices.py` holds a fixed list of ~50–100 well-known US tickers (the 10 defaults plus other large caps and popular names), each with a realistic seed price, volatility/drift and correlation group. Any ticker not on this list is rejected with a 400 error such as `{"detail": "Unknown ticker: APPL"}`.
+- **Massive mode:** a ticker is valid if Massive returns snapshot data for it; otherwise the add is rejected with a 400 error. *Known limitation:* checking this means an extra API call on every add, which competes with polling for the free tier's 5 calls/min. Acceptable for now since Massive is optional; revisit if it causes rate-limit errors.
+- Tickers are normalized to uppercase before validation.
+
+### Tracked Tickers
+
+The set of tickers that get prices is the **union of the watchlist and open positions**. Removing a ticker from the watchlist hides it there, but it keeps being priced while a position in it exists; it stops being tracked once it is neither watched nor held.
+
 ### Shared Price Cache
 
 - A single background task (simulator or Massive poller) writes to an in-memory price cache
-- The cache holds the latest price, previous price, and timestamp for each ticker
+- The cache holds, per ticker: the latest price, previous price, timestamp and a **session open** price
+- **Session open** is the baseline for the "daily change %" shown in the UI: in simulator mode, the first price seen after the backend starts (the seed price); in Massive mode, the previous day's close from the snapshot when available, otherwise the first price seen
 - SSE streams read from this cache and push updates to connected clients
 - This architecture supports future multi-user scenarios without changes to the data layer
 
@@ -175,17 +186,25 @@ Both the simulator and the Massive client implement the same abstract interface.
 
 - Endpoint: `GET /api/stream/prices`
 - Long-lived SSE connection; client uses native `EventSource` API
-- Server pushes price updates for all tickers known to the system at a regular cadence (~500ms) — in the single-user model this is equivalent to the user's watchlist
-- Each SSE event contains ticker, price, previous price, timestamp, and change direction
-- Client handles reconnection automatically (EventSource has built-in retry)
+- The server checks the cache every ~500ms and, when anything changed, sends **one event containing a map of every tracked ticker**:
+
+```
+data: {"AAPL": {"ticker": "AAPL", "price": 190.5, "previous_price": 190.42, "timestamp": 1764770000.123,
+                "change": 0.08, "change_percent": 0.042, "direction": "up",
+                "session_open": 190.0, "session_change_percent": 0.2632}, "GOOGL": {...}}
+```
+
+- Fields: `timestamp` is Unix seconds; `change` / `change_percent` / `direction` are tick-to-tick (vs. `previous_price`) and drive the price flash; `session_open` / `session_change_percent` drive the "daily change %" column. (`session_open` and `session_change_percent` are new and must be added to `PriceUpdate`.)
+- When nothing has changed for 15 seconds (e.g. between Massive free-tier polls), the server sends an SSE comment line `: keepalive` so proxies don't drop the idle connection
+- The first message is `retry: 1000`; the client handles reconnection automatically (EventSource has built-in retry)
 
 ---
 
 ## 7. Database
 
-### SQLite with Lazy Initialization
+### SQLite with Initialization on Startup
 
-The backend checks for the SQLite database on startup (or first request). If the file doesn't exist or tables are missing, it creates the schema and seeds default data. This means:
+The backend checks the SQLite database once on startup, in the FastAPI lifespan handler (where the market data task also starts, since it needs the watchlist from the DB). If the file at `DB_PATH` doesn't exist or tables are missing, it creates the schema and seeds default data. This means:
 
 - No separate migration step
 - No manual database setup
@@ -193,10 +212,10 @@ The backend checks for the SQLite database on startup (or first request). If the
 
 ### Schema
 
-All tables include a `user_id` column defaulting to `"default"`. This is hardcoded for now (single-user) but enables future multi-user support without schema migration.
+Every table except `users_profile` has a `user_id` column defaulting to `"default"`; in `users_profile` the user id is the `id` primary key. This keeps the door open for multi-user support without a schema migration. Multi-user is out of scope, so don't thread `user_id` parameters through the code: hardcode `"default"` in the data-access layer.
 
 **users_profile** — User state (cash balance)
-- `id` TEXT PRIMARY KEY (default: `"default"`)
+- `id` TEXT PRIMARY KEY (the user id; default: `"default"`)
 - `cash_balance` REAL (default: `10000.0`)
 - `created_at` TEXT (ISO timestamp)
 
@@ -211,7 +230,7 @@ All tables include a `user_id` column defaulting to `"default"`. This is hardcod
 - `id` TEXT PRIMARY KEY (UUID)
 - `user_id` TEXT (default: `"default"`)
 - `ticker` TEXT
-- `quantity` REAL (fractional shares supported)
+- `quantity` REAL (fractional shares supported; the row is deleted when a position is fully sold)
 - `avg_cost` REAL
 - `updated_at` TEXT (ISO timestamp)
 - UNIQUE constraint on `(user_id, ticker)`
@@ -225,7 +244,7 @@ All tables include a `user_id` column defaulting to `"default"`. This is hardcod
 - `price` REAL
 - `executed_at` TEXT (ISO timestamp)
 
-**portfolio_snapshots** — Portfolio value over time (for P&L chart). Recorded every 30 seconds by a background task, and immediately after each trade execution.
+**portfolio_snapshots** — Portfolio value over time (for P&L chart). Recorded every 30 seconds by a background task (the only place snapshots are written), including when the portfolio is 100% cash, so the P&L chart always has data. Rows are kept indefinitely; the history endpoint caps what it returns.
 - `id` TEXT PRIMARY KEY (UUID)
 - `user_id` TEXT (default: `"default"`)
 - `total_value` REAL
@@ -271,11 +290,88 @@ All tables include a `user_id` column defaulting to `"default"`. This is hardcod
 | Method | Path | Description |
 |--------|------|-------------|
 | POST | `/api/chat` | Send a message, receive complete JSON response (message + executed actions) |
+| GET | `/api/chat/history` | Recent conversation history, to restore the chat panel on page load |
 
 ### System
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/health` | Health check (for Docker/deployment) |
+
+### Trade Rules
+
+Apply to manual trades and AI trades alike:
+
+- `quantity` must be > 0; it is rounded to 4 decimal places
+- The ticker must have a live price in the cache (i.e. it is tracked: on the watchlist or held). Trading an untracked ticker is rejected — it is not auto-added to the watchlist
+- Buys need enough cash; sells need enough shares
+- Selling the entire position (remaining quantity within 1e-6 of zero) deletes the position row
+
+### Response Shapes
+
+This is the contract between the frontend and backend. All bodies are JSON; timestamps are ISO 8601 strings except in the SSE stream (Unix seconds, see §6).
+
+**Errors** use FastAPI's default shape, `{"detail": "Insufficient cash"}`: status 400 for business-rule failures (unknown ticker, no live price, insufficient cash or shares, invalid quantity) and 422 for malformed request bodies.
+
+**`GET /api/portfolio`**
+```json
+{
+  "cash_balance": 8095.0,
+  "total_value": 10120.5,
+  "unrealized_pnl": 25.5,
+  "positions": [
+    {"ticker": "AAPL", "quantity": 10, "avg_cost": 190.5, "current_price": 193.05,
+     "market_value": 1930.5, "unrealized_pnl": 25.5, "unrealized_pnl_percent": 1.3386}
+  ]
+}
+```
+
+**`POST /api/portfolio/trade`** — body `{"ticker": "AAPL", "side": "buy", "quantity": 10}`
+```json
+{
+  "trade": {"ticker": "AAPL", "side": "buy", "quantity": 10, "price": 190.5, "executed_at": "2026-12-03T14:00:00Z"},
+  "portfolio": { "...same shape as GET /api/portfolio..." }
+}
+```
+
+**`GET /api/portfolio/history`** — the most recent 500 snapshots, oldest first
+```json
+{"snapshots": [{"total_value": 10000.0, "recorded_at": "2026-12-03T14:00:00Z"}]}
+```
+
+**`GET /api/watchlist`** — `price` and `session_change_percent` are `null` until the first price arrives
+```json
+{"tickers": [{"ticker": "AAPL", "price": 190.5, "session_change_percent": 0.2632}]}
+```
+
+**`POST /api/watchlist`** — body `{"ticker": "PYPL"}`; returns `{"ticker": "PYPL"}`. Adding a ticker that is already watched is a no-op that also succeeds.
+
+**`DELETE /api/watchlist/{ticker}`** — returns 204; removing a ticker that isn't watched also returns 204.
+
+**`POST /api/chat`** — body `{"message": "Buy 5 NVDA"}`. Returns 200 whenever a reply is produced (including the friendly error reply when the LLM response can't be parsed); failed trades or watchlist changes never change the status code and are reported only inside `actions`. Only a malformed request body returns an error (422).
+```json
+{
+  "message": "Done — bought 5 NVDA at $801.20.",
+  "actions": {
+    "trades": [
+      {"ticker": "NVDA", "side": "buy", "quantity": 5, "status": "executed", "price": 801.2},
+      {"ticker": "TSLA", "side": "buy", "quantity": 100, "status": "failed", "error": "Insufficient cash"}
+    ],
+    "watchlist_changes": [
+      {"ticker": "PYPL", "action": "add", "status": "executed"}
+    ]
+  }
+}
+```
+
+**`GET /api/chat/history`** — the most recent 50 messages, oldest first. `actions` is `null` for user messages and has the same shape as in `POST /api/chat` for assistant messages
+```json
+{"messages": [
+  {"role": "user", "content": "Buy 5 NVDA", "actions": null, "created_at": "2026-12-03T14:00:00Z"},
+  {"role": "assistant", "content": "Done — bought 5 NVDA at $801.20.", "actions": {"trades": [...], "watchlist_changes": []}, "created_at": "2026-12-03T14:00:01Z"}
+]}
+```
+
+**`GET /api/health`** — `{"status": "ok"}`
 
 ---
 
@@ -290,13 +386,15 @@ There is an OPENROUTER_API_KEY in the .env file in the project root.
 When the user sends a chat message, the backend:
 
 1. Loads the user's current portfolio context (cash, positions with P&L, watchlist with live prices, total portfolio value)
-2. Loads recent conversation history from the `chat_messages` table
+2. Loads the last 20 messages of conversation history from the `chat_messages` table
 3. Constructs a prompt with a system message, portfolio context, conversation history, and the user's new message
 4. Calls the LLM via LiteLLM → OpenRouter, requesting structured output, using the cerebras-inference skill
 5. Parses the complete structured JSON response
 6. Auto-executes any trades or watchlist changes specified in the response
-7. Stores the message and executed actions in `chat_messages`
+7. Stores the message and the action results in `chat_messages`
 8. Returns the complete JSON response to the frontend (no token-by-token streaming — Cerebras inference is fast enough that a loading indicator is sufficient)
+
+There is exactly one LLM call per user message.
 
 ### Structured Output Schema
 
@@ -315,8 +413,10 @@ The LLM is instructed to respond with JSON matching this schema:
 ```
 
 - `message` (required): The conversational text shown to the user
-- `trades` (optional): Array of trades to auto-execute. Each trade goes through the same validation as manual trades (sufficient cash for buys, sufficient shares for sells)
+- `trades` (optional): Array of trades to auto-execute. Each trade goes through the same validation as manual trades (see Trade Rules in §8)
 - `watchlist_changes` (optional): Array of watchlist modifications
+
+The JSON Schema passed to the model is strict: `side` is an enum `"buy" | "sell"`, `action` is an enum `"add" | "remove"`, and `quantity` is a number > 0. If the response can't be parsed or doesn't match the schema, nothing is executed and the user gets a friendly error message (e.g. "Sorry, I couldn't process that — please try again").
 
 ### Auto-Execution
 
@@ -325,7 +425,7 @@ Trades specified by the LLM execute automatically — no confirmation dialog. Th
 - It creates an impressive, fluid demo experience
 - It demonstrates agentic AI capabilities — the core theme of the course
 
-If a trade fails validation (e.g., insufficient cash), the error is included in the chat response so the LLM can inform the user.
+Actions execute one at a time, in order: trades first, then watchlist changes. Each succeeds or fails on its own — there is no all-or-nothing transaction. Because the LLM writes its message before anything executes, it never sees failures. Instead, each action's result (`status: "executed"` or `"failed"` with an `error`) goes into the response's `actions` (see §8), and the frontend shows failures inline next to the message.
 
 ### System Prompt Guidance
 
@@ -334,6 +434,7 @@ The LLM should be prompted as "FinAlly, an AI trading assistant" with instructio
 - Suggest trades with reasoning
 - Execute trades when the user asks or agrees
 - Manage the watchlist proactively
+- Only use supported tickers (the list from §6 is included in the prompt in simulator mode), and only trade tickers that are tracked
 - Be concise and data-driven in responses
 - Always respond with valid structured JSON
 
@@ -344,6 +445,13 @@ When `LLM_MOCK=true`, the backend returns deterministic mock responses instead o
 - Development without an API key
 - CI/CD pipelines
 
+Mock responses (matched case-insensitively on the user's message):
+- Contains "buy" → message "Buying 1 share of AAPL.", trades `[{"ticker": "AAPL", "side": "buy", "quantity": 1}]`
+- Contains "sell" → message "Selling 1 share of AAPL.", trades `[{"ticker": "AAPL", "side": "sell", "quantity": 1}]`
+- Anything else → message "This is a mock response from FinAlly.", no actions
+
+Mock responses go through the same execution path as real ones.
+
 ---
 
 ## 10. Frontend Design
@@ -352,19 +460,19 @@ When `LLM_MOCK=true`, the backend returns deterministic mock responses instead o
 
 The frontend is a single-page application with a dense, terminal-inspired layout. The specific component architecture and layout system is up to the Frontend Engineer, but the UI should include these elements:
 
-- **Watchlist panel** — grid/table of watched tickers with: ticker symbol, current price (flashing green/red on change), daily change %, and a sparkline mini-chart (accumulated from SSE since page load)
+- **Watchlist panel** — grid/table of watched tickers with: ticker symbol, current price (flashing green/red on change), daily change % (`session_change_percent`, see §6), and a sparkline mini-chart (accumulated from SSE since page load). A newly added ticker shows "—" for price and change until its first price arrives.
 - **Main chart area** — larger chart for the currently selected ticker, with at minimum price over time. Clicking a ticker in the watchlist selects it here.
-- **Portfolio heatmap** — treemap visualization where each rectangle is a position, sized by portfolio weight, colored by P&L (green = profit, red = loss)
+- **Portfolio heatmap** — treemap visualization where each rectangle is a position, sized by portfolio weight, colored by unrealized P&L %: clamped to ±5%, interpolated red (−5%) → gray (0%) → green (+5%)
 - **P&L chart** — line chart showing total portfolio value over time, using data from `portfolio_snapshots`
 - **Positions table** — tabular view of all positions: ticker, quantity, avg cost, current price, unrealized P&L, % change
 - **Trade bar** — simple input area: ticker field, quantity field, buy button, sell button. Market orders, instant fill.
-- **AI chat panel** — docked/collapsible sidebar. Message input, scrolling conversation history, loading indicator while waiting for LLM response. Trade executions and watchlist changes shown inline as confirmations.
+- **AI chat panel** — docked/collapsible sidebar. Message input, scrolling conversation history (restored from `GET /api/chat/history` on page load), loading indicator while waiting for LLM response. Trade executions and watchlist changes shown inline as confirmations.
 - **Header** — portfolio total value (updating live), connection status indicator, cash balance
 
 ### Technical Notes
 
 - Use `EventSource` for SSE connection to `/api/stream/prices`
-- Canvas-based charting library preferred (Lightweight Charts or Recharts) for performance
+- Charting: TradingView Lightweight Charts (canvas) for the main price chart and the P&L chart; Recharts `Treemap` for the portfolio heatmap. Sparklines can be a simple inline SVG.
 - Price flash effect: on receiving a new price, briefly apply a CSS class with background color transition, then remove it
 - All API calls go to the same origin (`/api/*`) — no CORS configuration needed
 - Tailwind CSS for styling with a custom dark theme
@@ -391,31 +499,20 @@ Stage 2: Python 3.12 slim
 
 FastAPI serves the static frontend files and all API routes on port 8000.
 
-### Docker Volume
+### Start/Stop with Docker Compose
 
-The SQLite database persists via a named Docker volume:
+`docker-compose.yml` is the single way to run the app; there are no separate start/stop scripts. It defines one service that:
+
+- Builds the image from the root `Dockerfile`
+- Maps port `8000:8000`
+- Loads `.env` from the project root via `env_file`
+- Passes `LLM_MOCK` through from the shell (`LLM_MOCK: ${LLM_MOCK:-false}`), so tests can run `LLM_MOCK=true docker compose up -d`
+- Mounts `./db` to `/app/db`, where the backend writes `finally.db`, so data persists across restarts
 
 ```bash
-docker run -v finally-data:/app/db -p 8000:8000 --env-file .env finally
+docker compose up -d --build   # start (builds if needed; safe to re-run)
+docker compose down            # stop (the db/ folder and its data are kept)
 ```
-
-The `db/` directory in the project root maps to `/app/db` in the container. The backend writes `finally.db` to this path.
-
-### Start/Stop Scripts
-
-**`scripts/start_mac.sh`** (macOS/Linux):
-- Builds the Docker image if not already built (or if `--build` flag passed)
-- Runs the container with the volume mount, port mapping, and `.env` file
-- Prints the URL to access the app
-- Optionally opens the browser
-
-**`scripts/stop_mac.sh`** (macOS/Linux):
-- Stops and removes the running container
-- Does NOT remove the volume (data persists)
-
-**`scripts/start_windows.ps1`** / **`scripts/stop_windows.ps1`**: PowerShell equivalents for Windows.
-
-All scripts should be idempotent — safe to run multiple times.
 
 ### Optional Cloud Deployment
 
@@ -439,18 +536,25 @@ The container is designed to deploy to AWS App Runner, Render, or any container 
 - Watchlist CRUD operations
 - Portfolio display calculations
 - Chat message rendering and loading state
+- Connection status indicator: state transitions between connected, reconnecting and disconnected as `EventSource` events fire
 
 ### E2E Tests (in `test/`)
 
-**Infrastructure**: A separate `docker-compose.test.yml` in `test/` that spins up the app container plus a Playwright container. This keeps browser dependencies out of the production image.
+**Infrastructure**: `test/` is a small Playwright project run from the host against the app container started with `docker compose`. There is no separate test compose file or Playwright container, and browser dependencies stay out of the production image.
 
-**Environment**: Tests run with `LLM_MOCK=true` by default for speed and determinism.
+**Environment**: Tests run with `LLM_MOCK=true` for speed and determinism:
+
+```bash
+LLM_MOCK=true docker compose up -d --build
+cd test && npx playwright test
+```
 
 **Key Scenarios**:
 - Fresh start: default watchlist appears, $10k balance shown, prices are streaming
 - Add and remove a ticker from the watchlist
 - Buy shares: cash decreases, position appears, portfolio updates
 - Sell shares: cash increases, position updates or disappears
-- Portfolio visualization: heatmap renders with correct colors, P&L chart has data points
+- Portfolio visualization: heatmap renders with colors matching the P&L scale in §10, P&L chart has data points
 - AI chat (mocked): send a message, receive a response, trade execution appears inline
-- SSE resilience: disconnect and verify reconnection
+
+SSE reconnection is not E2E-tested: it relies on the browser's built-in `EventSource` retry, and the connection status indicator is covered by a frontend unit test.

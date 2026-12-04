@@ -1,0 +1,17 @@
+{
+  "name": "independent-reviewer-marketplace",
+  "description": "Sample marketplace that distributes the independent-reviewer plugin",
+  "owner": {
+    "name": "vishnufka"
+  },
+  "plugins": [
+    {
+      "name": "independent-reviewer",
+      "source": "./",
+      "description": "Runs an independent review when Claude finishes a task",
+      "version": "0.1.0",
+      "category": "code-review",
+      "tags": ["review", "hooks"]
+    }
+  ]
+}
