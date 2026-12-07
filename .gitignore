@@ -14,8 +14,8 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -205,3 +205,22 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# FinAlly
+db/*.db
+db/*.db-journal
+db/*.db-wal
+db/*.db-shm
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+backend/static/
+test/node_modules/
+test/test-results/
+test/playwright-report/
+test/blob-report/
+test/playwright/.cache/
+.DS_Store
+
+# Playwright MCP browser session artifacts
+.playwright-mcp/

@@ -78,6 +78,19 @@ class MassiveDataSource(MarketDataSource):
     def get_tickers(self) -> list[str]:
         return list(self._tickers)
 
+    async def validate_ticker(self, ticker: str) -> bool:
+        """A ticker is valid if Massive returns snapshot data for it (one extra API call)."""
+        if not self._client:
+            return False
+        try:
+            snap = await asyncio.to_thread(
+                self._client.get_snapshot_ticker, SnapshotMarketType.STOCKS, ticker.upper().strip()
+            )
+        except Exception as e:
+            logger.info("Massive: ticker %s rejected: %s", ticker, e)
+            return False
+        return bool(getattr(snap, "ticker", None))
+
     # --- Internal ---
 
     async def _poll_loop(self) -> None:
@@ -105,6 +118,7 @@ class MassiveDataSource(MarketDataSource):
                         ticker=snap.ticker,
                         price=price,
                         timestamp=timestamp,
+                        session_open=_prev_close(snap),
                     )
                     processed += 1
                 except (AttributeError, TypeError) as e:
@@ -126,3 +140,11 @@ class MassiveDataSource(MarketDataSource):
             market_type=SnapshotMarketType.STOCKS,
             tickers=self._tickers,
         )
+
+
+def _prev_close(snap) -> float | None:
+    """Previous day's close from a snapshot, if present and valid (session open baseline)."""
+    close = getattr(getattr(snap, "prev_day", None), "close", None)
+    if isinstance(close, (int, float)) and close > 0:
+        return float(close)
+    return None

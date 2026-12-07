@@ -1,0 +1,15 @@
+services:
+  app:
+    build: .
+    image: finally
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LLM_MOCK: ${LLM_MOCK:-false}
+      DB_PATH: /app/db/finally.db   # fixed in-container path; overrides an empty DB_PATH in .env
+    volumes:
+      - ./db:/app/db
+    restart: unless-stopped

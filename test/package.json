@@ -1,0 +1,16 @@
+{
+  "name": "finally-e2e",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Playwright E2E tests for FinAlly, run from the host against the app on http://localhost:8000",
+  "scripts": {
+    "test": "playwright test",
+    "test:api": "playwright test tests/api",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}

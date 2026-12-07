@@ -19,22 +19,29 @@ Single Docker container serving everything on port 8000:
 
 - **Frontend**: Next.js (static export) with TypeScript and Tailwind CSS
 - **Backend**: FastAPI (Python/uv) with SSE streaming
-- **Database**: SQLite with lazy initialization
+- **Database**: SQLite, initialized and seeded on startup
 - **AI**: LiteLLM → OpenRouter (Cerebras inference) with structured outputs
 - **Market data**: Built-in GBM simulator (default) or Massive API (optional)
 
 ## Quick Start
 
 ```bash
-# Clone and configure
-cp .env.example .env
-# Add your OPENROUTER_API_KEY to .env
+cp .env.example .env            # then add your OPENROUTER_API_KEY
+docker compose up -d --build    # build (if needed) and start
+# open http://localhost:8000
+docker compose down             # stop; data in db/ is kept
+```
 
-# Run with Docker
-docker build -t finally .
-docker run -v finally-data:/app/db -p 8000:8000 --env-file .env finally
+## Testing
 
-# Open http://localhost:8000
+```bash
+# Backend unit tests
+cd backend && uv run --extra dev pytest
+
+# E2E tests (Playwright, run from the host against the container)
+LLM_MOCK=true docker compose up -d --build
+cd test && npx playwright test
+docker compose down
 ```
 
 ## Environment Variables
@@ -44,6 +51,7 @@ docker run -v finally-data:/app/db -p 8000:8000 --env-file .env finally
 | `OPENROUTER_API_KEY` | Yes | OpenRouter API key for AI chat |
 | `MASSIVE_API_KEY` | No | Massive (Polygon.io) key for real market data; omit to use simulator |
 | `LLM_MOCK` | No | Set `true` for deterministic mock LLM responses (testing) |
+| `DB_PATH` | No | SQLite file path for local runs (default `../db/finally.db` from `backend/`); fixed to `/app/db/finally.db` in Docker |
 
 ## Project Structure
 
@@ -53,8 +61,7 @@ finally/
 ├── backend/     # FastAPI uv project
 ├── planning/    # Project documentation and agent contracts
 ├── test/        # Playwright E2E tests
-├── db/          # SQLite volume mount (runtime)
-└── scripts/     # Start/stop helpers
+└── db/          # SQLite volume mount (runtime)
 ```
 
 ## License

@@ -1,0 +1,81 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #0d1117;
+  --color-panel: #121821;
+  --color-raised: #19212c;
+  --color-line: #242e3b;
+  --color-fg: #d5dce5;
+  --color-muted: #7f8b9b;
+  --color-up: #2ebd85;
+  --color-down: #f6465d;
+  --color-accent: #ecad0a;
+  --color-primary: #209dd7;
+  --color-secondary: #753991;
+
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--color-ink);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum" 1, "cv11" 1;
+  -webkit-font-smoothing: antialiased;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Price flash: the class is applied for ~500ms; removing it lets the background fade back out. */
+.price-cell {
+  transition: background-color 500ms ease-out, color 500ms ease-out;
+}
+.price-cell.flash-up {
+  background-color: rgb(46 189 133 / 0.28);
+  transition: none;
+}
+.price-cell.flash-down {
+  background-color: rgb(246 70 93 / 0.28);
+  transition: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.status-pulse {
+  animation: pulse-dot 1.2s ease-in-out infinite;
+}
+
+@keyframes thinking {
+  0%, 80%, 100% { opacity: 0.2; }
+  40% { opacity: 1; }
+}
+.thinking-dot {
+  animation: thinking 1.2s infinite ease-in-out;
+}
+.thinking-dot:nth-child(2) { animation-delay: 0.15s; }
+.thinking-dot:nth-child(3) { animation-delay: 0.3s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .price-cell, .price-cell.flash-up, .price-cell.flash-down { transition: none; }
+  .status-pulse, .thinking-dot { animation: none; }
+}
+
+/* Thin, quiet scrollbars for the dense panels */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2a3442 transparent;
+}

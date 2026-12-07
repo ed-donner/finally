@@ -15,11 +15,11 @@ from .seed_prices import (
     CORRELATION_GROUPS,
     CROSS_GROUP_CORR,
     DEFAULT_PARAMS,
-    INTRA_FINANCE_CORR,
-    INTRA_TECH_CORR,
+    INTRA_GROUP_CORR,
     SEED_PRICES,
     TICKER_PARAMS,
     TSLA_CORR,
+    is_supported_ticker,
 )
 
 logger = logging.getLogger(__name__)
@@ -176,23 +176,16 @@ class GBMSimulator:
         """Determine correlation between two tickers based on sector grouping.
 
         Correlation structure:
-          - Same tech sector:   0.6
-          - Same finance sector: 0.5
+          - Same sector group: INTRA_GROUP_CORR[group] (e.g. tech 0.6, finance 0.5)
           - TSLA with anything: 0.3 (it does its own thing)
-          - Cross-sector:       0.3
-          - Unknown tickers:    0.3
+          - Cross-sector / unknown tickers: 0.3
         """
-        tech = CORRELATION_GROUPS["tech"]
-        finance = CORRELATION_GROUPS["finance"]
-
-        # TSLA is in tech set but behaves independently
         if t1 == "TSLA" or t2 == "TSLA":
             return TSLA_CORR
 
-        if t1 in tech and t2 in tech:
-            return INTRA_TECH_CORR
-        if t1 in finance and t2 in finance:
-            return INTRA_FINANCE_CORR
+        for group, members in CORRELATION_GROUPS.items():
+            if t1 in members and t2 in members:
+                return INTRA_GROUP_CORR[group]
 
         return CROSS_GROUP_CORR
 
@@ -256,6 +249,9 @@ class SimulatorDataSource(MarketDataSource):
 
     def get_tickers(self) -> list[str]:
         return self._sim.get_tickers() if self._sim else []
+
+    async def validate_ticker(self, ticker: str) -> bool:
+        return is_supported_ticker(ticker)
 
     async def _run_loop(self) -> None:
         """Core loop: step the simulation, write to cache, sleep."""

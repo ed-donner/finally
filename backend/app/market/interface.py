@@ -55,3 +55,7 @@ class MarketDataSource(ABC):
     @abstractmethod
     def get_tickers(self) -> list[str]:
         """Return the current list of actively tracked tickers."""
+
+    @abstractmethod
+    async def validate_ticker(self, ticker: str) -> bool:
+        """Return True if the ticker is a real, supported ticker for this source."""
