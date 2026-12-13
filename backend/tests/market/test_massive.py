@@ -1,5 +1,6 @@
 """Tests for MassiveDataSource (mocked)."""
 
+import asyncio
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -199,3 +200,46 @@ class TestMassiveDataSource:
         assert cache.get_price("AAPL") == 190.50
 
         await source.stop()
+
+    async def test_fetch_snapshots_calls_client(self):
+        """_fetch_snapshots passes the watched tickers to the REST client."""
+        from massive.rest.models import SnapshotMarketType
+
+        source = MassiveDataSource(api_key="test-key", price_cache=PriceCache())
+        source._tickers = ["AAPL", "MSFT"]
+        source._client = MagicMock()
+        source._client.get_snapshot_all.return_value = ["x"]
+
+        assert source._fetch_snapshots() == ["x"]
+        source._client.get_snapshot_all.assert_called_once_with(
+            market_type=SnapshotMarketType.STOCKS, tickers=["AAPL", "MSFT"]
+        )
+
+    async def test_poll_loop_polls_repeatedly(self):
+        """The background loop keeps polling at the configured interval."""
+        cache = PriceCache()
+        source = MassiveDataSource(api_key="k", price_cache=cache, poll_interval=0.01)
+        source._tickers = ["AAPL"]
+        source._client = MagicMock()
+        snaps = [_make_snapshot("AAPL", 190.0, 1707580800000)]
+
+        with patch.object(source, "_fetch_snapshots", return_value=snaps) as fetch:
+            source._task = asyncio.create_task(source._poll_loop())
+            await asyncio.sleep(0.1)
+            await source.stop()
+
+        assert fetch.call_count >= 2
+        assert cache.get_price("AAPL") == 190.0
+
+    async def test_add_duplicate_ticker_ignored(self):
+        source = MassiveDataSource(api_key="k", price_cache=PriceCache())
+        await source.add_ticker("AAPL")
+        await source.add_ticker("aapl")
+        assert source.get_tickers() == ["AAPL"]
+
+    async def test_poll_without_client_is_noop(self):
+        source = MassiveDataSource(api_key="k", price_cache=PriceCache())
+        source._tickers = ["AAPL"]
+        with patch.object(source, "_fetch_snapshots") as fetch:
+            await source._poll_once()
+        fetch.assert_not_called()
