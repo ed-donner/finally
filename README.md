@@ -1,61 +1,49 @@
 # FinAlly — AI Trading Workstation
 
-A visually stunning AI-powered trading workstation that streams live market data, simulates portfolio trading, and integrates an LLM chat assistant that can analyze positions and execute trades via natural language.
+A trading terminal with live market data, a simulated portfolio and an AI assistant that can analyze positions and execute trades. Built by coding agents as the capstone of an agentic AI coding course.
 
-Built entirely by coding agents as a capstone project for an agentic AI coding course.
+## Status
 
-## Features
+Only the market data component (`backend/app/market/`) is built. The API app, database, chat, frontend and Docker setup are still to come. See [planning/PLAN.md](planning/PLAN.md) for the full specification.
 
-- **Live price streaming** via SSE with green/red flash animations
-- **Simulated portfolio** — $10k virtual cash, market orders, instant fills
-- **Portfolio visualizations** — heatmap (treemap), P&L chart, positions table
-- **AI chat assistant** — analyzes holdings, suggests and auto-executes trades
-- **Watchlist management** — track tickers manually or via AI
-- **Dark terminal aesthetic** — Bloomberg-inspired, data-dense layout
+## Try the Market Data Demo
 
-## Architecture
-
-Single Docker container serving everything on port 8000:
-
-- **Frontend**: Next.js (static export) with TypeScript and Tailwind CSS
-- **Backend**: FastAPI (Python/uv) with SSE streaming
-- **Database**: SQLite with lazy initialization
-- **AI**: LiteLLM → OpenRouter (Cerebras inference) with structured outputs
-- **Market data**: Built-in GBM simulator (default) or Massive API (optional)
-
-## Quick Start
+Requires [uv](https://docs.astral.sh/uv/).
 
 ```bash
-# Clone and configure
-cp .env.example .env
-# Add your OPENROUTER_API_KEY to .env
-
-# Run with Docker
-docker build -t finally .
-docker run -v finally-data:/app/db -p 8000:8000 --env-file .env finally
-
-# Open http://localhost:8000
+cd backend
+uv sync --extra dev
+uv run market_data_demo.py   # live terminal dashboard
+uv run --extra dev pytest    # tests
 ```
+
+## Planned Stack
+
+- **Frontend:** Next.js (static export), TypeScript, Tailwind CSS
+- **Backend:** FastAPI (Python/uv), SQLite, SSE streaming
+- **AI:** LiteLLM → OpenRouter (Cerebras)
+- **Market data:** built-in simulator, or the Massive API
+- **Deployment:** one Docker container, published on `127.0.0.1:8000` only (the app has no login)
 
 ## Environment Variables
 
-| Variable | Required | Description |
-|---|---|---|
-| `OPENROUTER_API_KEY` | Yes | OpenRouter API key for AI chat |
-| `MASSIVE_API_KEY` | No | Massive (Polygon.io) key for real market data; omit to use simulator |
-| `LLM_MOCK` | No | Set `true` for deterministic mock LLM responses (testing) |
+| Variable | Purpose |
+|---|---|
+| `OPENROUTER_API_KEY` | Needed for AI chat (planned) |
+| `MASSIVE_API_KEY` | Real market data (paid plan); omit to use the simulator |
+| `LLM_MOCK` | `true` for mock chat responses (planned) |
+| `DB_PATH` | SQLite file location (planned) |
 
-## Project Structure
+## Review Plugin (optional)
+
+`independent-reviewer` runs a Codex review of all changes since the last commit each time Claude stops, and writes it to `planning/Rview.md`. It needs the `codex` CLI. In Claude Code:
 
 ```
-finally/
-├── frontend/    # Next.js static export
-├── backend/     # FastAPI uv project
-├── planning/    # Project documentation and agent contracts
-├── test/        # Playwright E2E tests
-├── db/          # SQLite volume mount (runtime)
-└── scripts/     # Start/stop helpers
+/plugin marketplace add ./
+/plugin install independent-reviewer@my-tools
 ```
+
+**Warning:** the hook runs Codex with its sandbox off (`--sandbox danger-full-access`), so it has full access to your machine.
 
 ## License
 

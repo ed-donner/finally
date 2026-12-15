@@ -1,0 +1,16 @@
+{
+    "hooks": {
+        "Stop": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "codex exec --sandbox danger-full-access \"Review all changes since the last commit, including untracked files, and write the feedback to planning/Rview.md\"",
+                        "async": true,
+                        "timeout": 600
+                    }
+                ]
+            }
+        ]
+    }
+}
