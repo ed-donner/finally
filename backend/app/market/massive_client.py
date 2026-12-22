@@ -1,4 +1,4 @@
-"""Massive (Polygon.io) API client for real market data."""
+"""Massive (formerly Polygon.io) REST client for real market data."""
 
 from __future__ import annotations
 
@@ -6,23 +6,53 @@ import asyncio
 import logging
 
 from massive import RESTClient
-from massive.rest.models import SnapshotMarketType
+from massive.rest.models import TickerSnapshot
 
 from .cache import PriceCache
 from .interface import MarketDataSource
+from .tickers import normalize_ticker
 
 logger = logging.getLogger(__name__)
 
 
+def to_unix_seconds(ts: float) -> float:
+    """Convert a s/ms/us/ns Unix timestamp to seconds, judging unit by magnitude.
+
+    Massive mixes units inside one snapshot: trades and 'updated' are in
+    nanoseconds, minute bars are in milliseconds.
+    """
+    for threshold, divisor in ((1e17, 1e9), (1e14, 1e6), (1e11, 1e3)):
+        if ts >= threshold:
+            return ts / divisor
+    return float(ts)
+
+
+def extract_price(snap: TickerSnapshot) -> tuple[float, float | None] | None:
+    """Return (price, unix_seconds or None) from the freshest usable field.
+
+    Order: last trade, minute bar, day bar, previous day's bar. Trades are only
+    present on plans that include trade data, and bars are empty or zero between
+    the daily reset and the first trade of the session.
+    """
+    candidates = (
+        (snap.last_trade, "price", "sip_timestamp"),
+        (snap.min, "close", "timestamp"),
+        (snap.day, "close", None),
+        (snap.prev_day, "close", None),
+    )
+    for source, price_field, ts_field in candidates:
+        price = getattr(source, price_field, None)
+        if price:
+            ts = getattr(source, ts_field, None) if ts_field else snap.updated
+            return float(price), to_unix_seconds(ts) if ts else None
+    return None
+
+
 class MassiveDataSource(MarketDataSource):
-    """MarketDataSource backed by the Massive (Polygon.io) REST API.
+    """MarketDataSource that polls the full market snapshot endpoint.
 
-    Polls GET /v2/snapshot/locale/us/markets/stocks/tickers for all watched
-    tickers in a single API call, then writes results to the PriceCache.
-
-    Rate limits:
-      - Free tier: 5 req/min → poll every 15s (default)
-      - Paid tiers: higher limits → poll every 2-5s
+    One GET /v2/snapshot/locale/us/markets/stocks/tickers call covers every
+    tracked ticker, so the request rate does not depend on watchlist size.
     """
 
     def __init__(
@@ -39,16 +69,16 @@ class MassiveDataSource(MarketDataSource):
         self._client: RESTClient | None = None
 
     async def start(self, tickers: list[str]) -> None:
-        self._client = RESTClient(api_key=self._api_key)
-        self._tickers = list(tickers)
+        if self._task is not None:
+            raise RuntimeError("Massive poller already started")
+        self._tickers = list(dict.fromkeys(normalize_ticker(t) for t in tickers))
+        self._client = self._create_client()
 
-        # Do an immediate first poll so the cache has data right away
-        await self._poll_once()
-
+        await self._poll_once()  # Cache has data before the app serves traffic
         self._task = asyncio.create_task(self._poll_loop(), name="massive-poller")
         logger.info(
             "Massive poller started: %d tickers, %.1fs interval",
-            len(tickers),
+            len(self._tickers),
             self._interval,
         )
 
@@ -64,13 +94,13 @@ class MassiveDataSource(MarketDataSource):
         logger.info("Massive poller stopped")
 
     async def add_ticker(self, ticker: str) -> None:
-        ticker = ticker.upper().strip()
+        ticker = normalize_ticker(ticker)
         if ticker not in self._tickers:
             self._tickers.append(ticker)
-            logger.info("Massive: added ticker %s (will appear on next poll)", ticker)
+            logger.info("Massive: added ticker %s (priced on next poll)", ticker)
 
     async def remove_ticker(self, ticker: str) -> None:
-        ticker = ticker.upper().strip()
+        ticker = normalize_ticker(ticker)
         self._tickers = [t for t in self._tickers if t != ticker]
         self._cache.remove(ticker)
         logger.info("Massive: removed ticker %s", ticker)
@@ -78,51 +108,58 @@ class MassiveDataSource(MarketDataSource):
     def get_tickers(self) -> list[str]:
         return list(self._tickers)
 
-    # --- Internal ---
+    # --- Internals ---
+
+    def _create_client(self) -> RESTClient:
+        # retries=0: the SDK retries 429s immediately, spending more of the quota.
+        # Our poll loop is the retry mechanism.
+        client = RESTClient(api_key=self._api_key, retries=0)
+        # The SDK (2.2.0) builds client.timeout but never passes it to urllib3,
+        # so a stalled connection would hang the poller forever without this.
+        client.client.connection_pool_kw["timeout"] = client.timeout
+        return client
 
     async def _poll_loop(self) -> None:
-        """Poll on interval. First poll already happened in start()."""
+        """Poll on interval. The first poll already happened in start()."""
         while True:
             await asyncio.sleep(self._interval)
             await self._poll_once()
 
     async def _poll_once(self) -> None:
-        """Execute one poll cycle: fetch snapshots, update cache."""
+        """Fetch one snapshot and publish it. Never raises: the loop must survive."""
         if not self._tickers or not self._client:
             return
-
         try:
-            # The Massive RESTClient is synchronous — run in a thread to
-            # avoid blocking the event loop.
-            snapshots = await asyncio.to_thread(self._fetch_snapshots)
-            processed = 0
-            for snap in snapshots:
-                try:
-                    price = snap.last_trade.price
-                    # Massive timestamps are Unix milliseconds → convert to seconds
-                    timestamp = snap.last_trade.timestamp / 1000.0
-                    self._cache.update(
-                        ticker=snap.ticker,
-                        price=price,
-                        timestamp=timestamp,
-                    )
-                    processed += 1
-                except (AttributeError, TypeError) as e:
-                    logger.warning(
-                        "Skipping snapshot for %s: %s",
-                        getattr(snap, "ticker", "???"),
-                        e,
-                    )
-            logger.debug("Massive poll: updated %d/%d tickers", processed, len(self._tickers))
+            # The SDK is synchronous, so keep it off the event loop. Pass a copy:
+            # the list may change while the thread is running.
+            snapshots = await asyncio.to_thread(self._fetch_snapshots, list(self._tickers))
+            self._publish(snapshots)
+        except Exception as e:  # BadResponse (401/403/429/5xx), network, timeout
+            logger.error("Massive poll failed, retrying in %.0fs: %s", self._interval, e)
 
-        except Exception as e:
-            logger.error("Massive poll failed: %s", e)
-            # Don't re-raise — the loop will retry on the next interval.
-            # Common failures: 401 (bad key), 429 (rate limit), network errors.
+    def _fetch_snapshots(self, tickers: list[str]) -> list[TickerSnapshot]:
+        """Blocking API call. Runs in a worker thread."""
+        # Pass the string, not SnapshotMarketType.STOCKS: the SDK formats this
+        # value straight into the URL and a plain Enum renders incorrectly.
+        return self._client.get_snapshot_all(market_type="stocks", tickers=tickers)
 
-    def _fetch_snapshots(self) -> list:
-        """Synchronous call to the Massive REST API. Runs in a thread."""
-        return self._client.get_snapshot_all(
-            market_type=SnapshotMarketType.STOCKS,
-            tickers=self._tickers,
-        )
+    def _publish(self, snapshots: list[TickerSnapshot]) -> None:
+        """Write usable snapshots to the cache. Runs on the event loop."""
+        for snap in snapshots:
+            # A ticker removed mid-request must not reappear in the cache.
+            if snap.ticker not in self._tickers:
+                continue
+            quote = extract_price(snap)
+            if quote is None:
+                logger.warning("Massive: no usable price for %s", snap.ticker)
+                continue
+            price, timestamp = quote
+            self._cache.update(
+                ticker=snap.ticker,
+                price=price,
+                timestamp=timestamp,
+                previous_close=getattr(snap.prev_day, "close", None) or None,
+            )
+        missing = [t for t in self._tickers if t not in self._cache]
+        if missing:
+            logger.warning("Massive: still no price for %s", ", ".join(missing))

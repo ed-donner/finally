@@ -9,7 +9,7 @@ class MarketDataSource(ABC):
     """Contract for market data providers.
 
     Implementations push price updates into a shared PriceCache on their own
-    schedule. Downstream code never calls the data source directly for prices —
+    schedule. Downstream code never calls the data source directly for prices;
     it reads from the cache.
 
     Lifecycle:
@@ -27,7 +27,7 @@ class MarketDataSource(ABC):
         """Begin producing price updates for the given tickers.
 
         Starts a background task that periodically writes to the PriceCache.
-        Must be called exactly once. Calling start() twice is undefined behavior.
+        Calling start() on a running source raises RuntimeError.
         """
 
     @abstractmethod
@@ -42,7 +42,7 @@ class MarketDataSource(ABC):
     async def add_ticker(self, ticker: str) -> None:
         """Add a ticker to the active set. No-op if already present.
 
-        The next update cycle will include this ticker.
+        The simulator prices it immediately; Massive prices it on the next poll.
         """
 
     @abstractmethod

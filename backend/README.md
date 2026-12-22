@@ -13,6 +13,8 @@ FastAPI backend for the FinAlly AI Trading Workstation.
     - `massive_client.py` - Massive/Polygon.io API client
     - `factory.py` - Data source factory
     - `stream.py` - SSE streaming endpoint
+    - `tickers.py` - Ticker symbol normalization
+    - `tracking.py` - Keeps the source in sync with watchlist and positions
     - `seed_prices.py` - Default ticker prices and parameters
 
 - `tests/` - Unit and integration tests
@@ -39,7 +41,8 @@ uv run pytest -v
 
 ## Environment Variables
 
-- `MASSIVE_API_KEY` - Optional. If set, use real market data from Massive API. If not set, use the built-in simulator.
+- `MASSIVE_API_KEY` - Optional. If set, use real market data from Massive API. If not set, use the built-in simulator. Live prices need a paid plan with snapshot access.
+- `MASSIVE_POLL_INTERVAL` - Optional. Seconds between Massive polls (default 15).
 
 ## Development
 

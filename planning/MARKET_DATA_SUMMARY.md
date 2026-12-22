@@ -1,10 +1,12 @@
 # Market Data Backend — Summary
 
-**Status:** Complete, tested, reviewed, all issues resolved.
+**Status:** Complete and tested with the simulator. The Massive source is tested through the real SDK against a local fake server and still needs one run against the live API.
+
+Full design: `planning/MARKET_DATA_DESIGN.md`. The archived documents describe an earlier version.
 
 ## What Was Built
 
-A complete market data subsystem in `backend/app/market/` (8 modules, ~500 lines) providing live price simulation and real market data via a unified interface.
+A complete market data subsystem in `backend/app/market/` (10 modules) providing live price simulation and real market data via a unified interface.
 
 ### Architecture
 
@@ -25,13 +27,15 @@ MarketDataSource (ABC)
 
 | File | Purpose |
 |------|---------|
-| `models.py` | `PriceUpdate` — immutable frozen dataclass (ticker, price, previous_price, timestamp, change, direction) |
+| `models.py` | `PriceUpdate` — immutable frozen dataclass (price, tick change, daily change, direction, timestamp) |
 | `interface.py` | `MarketDataSource` — abstract base class defining `start/stop/add_ticker/remove_ticker/get_tickers` |
 | `cache.py` | `PriceCache` — thread-safe price store with version counter for SSE change detection |
 | `seed_prices.py` | Realistic seed prices, per-ticker GBM params (drift/volatility), correlation groups |
 | `simulator.py` | `GBMSimulator` (Geometric Brownian Motion with Cholesky-correlated moves) + `SimulatorDataSource` |
 | `massive_client.py` | `MassiveDataSource` — REST polling client for Polygon.io via the `massive` package |
-| `factory.py` | `create_market_data_source()` — selects simulator or Massive based on `MASSIVE_API_KEY` env var |
+| `factory.py` | `create_market_data_source()` — selects simulator or Massive based on `MASSIVE_API_KEY`; `MASSIVE_POLL_INTERVAL` sets the cadence |
+| `tickers.py` | `normalize_ticker()`: canonical symbols, rejects invalid input |
+| `tracking.py` | `sync_tracked_tickers()`: tracks exactly the watchlist plus open positions |
 | `stream.py` | `create_stream_router()` — FastAPI SSE endpoint factory using version-based change detection |
 
 ### Key Design Decisions
@@ -44,18 +48,7 @@ MarketDataSource (ABC)
 
 ## Test Suite
 
-**73 tests, all passing.** 6 test modules in `backend/tests/market/`.
-
-| Module | Tests | Coverage |
-|--------|-------|----------|
-| test_models.py | 11 | models.py: 100% |
-| test_cache.py | 13 | cache.py: 100% |
-| test_simulator.py | 17 | simulator.py: 98% |
-| test_simulator_source.py | 10 | (integration tests) |
-| test_factory.py | 7 | factory.py: 100% |
-| test_massive.py | 13 | massive_client.py: 56% (expected — API methods mocked) |
-
-Overall coverage: 84%.
+**98 tests, all passing**, with 98% coverage of `app/market`. Test modules are in `backend/tests/market/`. `test_massive_http.py` runs the real SDK against a local HTTP server.
 
 ## Code Review & Fixes Applied
 
@@ -83,7 +76,7 @@ Displays a live-updating dashboard with all 10 tickers, sparklines, color-coded 
 ## Usage for Downstream Code
 
 ```python
-from app.market import PriceCache, create_market_data_source
+from app.market import PriceCache, create_market_data_source, sync_tracked_tickers
 
 # Startup
 cache = PriceCache()
@@ -98,6 +91,9 @@ all_prices = cache.get_all()        # dict[str, PriceUpdate]
 # Dynamic watchlist
 await source.add_ticker("TSLA")
 await source.remove_ticker("GOOGL")
+
+# After any committed watchlist or position change
+await sync_tracked_tickers(source, watchlist_tickers | position_tickers)
 
 # Shutdown
 await source.stop()

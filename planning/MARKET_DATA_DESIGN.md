@@ -2,9 +2,9 @@
 
 This is the implementation design for `backend/app/market/`: one interface, two data sources (simulator and Massive), a shared price cache, and the SSE stream that feeds the browser.
 
-**Relationship to existing work.** A first version of this package is already in the repo and its 73 tests pass. This document is the target design. It keeps that architecture and fixes the defects listed in section 2, one of which leaves the Massive source unable to publish any price. It supersedes `planning/archive/MARKET_DATA_DESIGN.md`.
+**Relationship to existing work.** This design is implemented in `backend/app/market/`. It keeps the architecture of the first version and fixes the defects listed in section 2, one of which left the Massive source unable to publish any price. In this document, "current code" means that first version. It supersedes `planning/archive/MARKET_DATA_DESIGN.md`.
 
-**How the code was checked.** The listings in sections 4 to 11 were copied from a working prototype: 98 tests pass with 98% coverage of `app/market`, `ruff` is clean, and the stream was exercised under a real uvicorn server. The Massive source ran through the real `massive` 2.2.0 SDK against a local fake server. It has **not** been run against the live Massive API, because no key was available. None of these changes have been applied to `backend/` yet.
+**How the code was checked.** The listings in sections 4 to 11 match the code in the repo, except `app/main.py`, which waits for the database layer and was run only as a prototype. 98 tests pass with 98% coverage of `app/market`, `ruff` is clean, and the stream was exercised under a real uvicorn server. The Massive source ran through the real `massive` 2.2.0 SDK against a local fake server. It has **not** been run against the live Massive API, because no key was available.
 
 ## Contents
 
@@ -1651,12 +1651,14 @@ The simulator's `dt` assumes 0.5s ticks. If `update_interval` changes, `dt` shou
 
 ## 15. Implementation order and open decision
 
+Steps 1 to 4 and 7 are done. Steps 5 and 6 remain.
+
 1. Add `tickers.py`, then update `models.py` and `cache.py`.
 2. Update `simulator.py`, `interface.py`, `massive_client.py` and `factory.py`.
 3. Add `tracking.py`, then update `stream.py` and `__init__.py`.
 4. Update `test_massive.py` and add the three new test files. Expect 98 passing tests.
 5. Add `app/main.py` once the database layer provides `load_tracked_tickers()`.
 6. Run the live check in section 13 if a Massive key is available.
-7. Update `backend/CLAUDE.md` and `planning/MARKET_DATA_SUMMARY.md`, which describe the old behavior.
+7. Update `backend/CLAUDE.md` and `planning/MARKET_DATA_SUMMARY.md`, which described the old behavior.
 
 **Open decision: what should happen with a free Massive key?** PLAN.md assumes the free tier can poll live prices every 15 seconds. Massive describes Basic as end-of-day data, and snapshot access on it is unconfirmed, so a free key may produce an empty or static terminal. The recommendation is to state in the README that live data needs a paid plan with snapshot access, and that everyone else should leave the key empty and use the simulator. An automatic switch to the simulator is not recommended, because users would see invented prices while believing they are real.

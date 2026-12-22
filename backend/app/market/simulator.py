@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import random
+import zlib
 
 import numpy as np
 
@@ -21,8 +22,20 @@ from .seed_prices import (
     TICKER_PARAMS,
     TSLA_CORR,
 )
+from .tickers import normalize_ticker
 
 logger = logging.getLogger(__name__)
+
+
+def seed_price(ticker: str) -> float:
+    """Starting price: the known seed, else a stable pseudo-random $50-$300.
+
+    crc32 is used because it gives the same answer in every process (the
+    built-in hash() is salted), so a custom ticker restarts at the same price.
+    """
+    if ticker in SEED_PRICES:
+        return SEED_PRICES[ticker]
+    return 50.0 + zlib.crc32(ticker.encode()) % 25_001 / 100
 
 
 class GBMSimulator:
@@ -74,7 +87,7 @@ class GBMSimulator:
     def step(self) -> dict[str, float]:
         """Advance all tickers by one time step. Returns {ticker: new_price}.
 
-        This is the hot path — called every 500ms. Keep it fast.
+        This is the hot path, called every 500ms. Keep it fast.
         """
         n = len(self._tickers)
         if n == 0:
@@ -148,7 +161,7 @@ class GBMSimulator:
         if ticker in self._prices:
             return
         self._tickers.append(ticker)
-        self._prices[ticker] = SEED_PRICES.get(ticker, random.uniform(50.0, 300.0))
+        self._prices[ticker] = seed_price(ticker)
         self._params[ticker] = TICKER_PARAMS.get(ticker, dict(DEFAULT_PARAMS))
 
     def _rebuild_cholesky(self) -> None:
@@ -185,7 +198,7 @@ class GBMSimulator:
         tech = CORRELATION_GROUPS["tech"]
         finance = CORRELATION_GROUPS["finance"]
 
-        # TSLA is in tech set but behaves independently
+        # TSLA is deliberately in no group and gets its own coefficient
         if t1 == "TSLA" or t2 == "TSLA":
             return TSLA_CORR
 
@@ -217,17 +230,18 @@ class SimulatorDataSource(MarketDataSource):
         self._task: asyncio.Task | None = None
 
     async def start(self, tickers: list[str]) -> None:
+        if self._task is not None:
+            raise RuntimeError("Simulator already started")
+        tickers = [normalize_ticker(t) for t in tickers]
         self._sim = GBMSimulator(
             tickers=tickers,
             event_probability=self._event_prob,
         )
         # Seed the cache with initial prices so SSE has data immediately
-        for ticker in tickers:
-            price = self._sim.get_price(ticker)
-            if price is not None:
-                self._cache.update(ticker=ticker, price=price)
+        for ticker in self._sim.get_tickers():
+            self._seed_cache(ticker)
         self._task = asyncio.create_task(self._run_loop(), name="simulator-loop")
-        logger.info("Simulator started with %d tickers", len(tickers))
+        logger.info("Simulator started with %d tickers", len(self.get_tickers()))
 
     async def stop(self) -> None:
         if self._task and not self._task.done():
@@ -240,15 +254,14 @@ class SimulatorDataSource(MarketDataSource):
         logger.info("Simulator stopped")
 
     async def add_ticker(self, ticker: str) -> None:
-        if self._sim:
+        ticker = normalize_ticker(ticker)
+        if self._sim and ticker not in self._sim.get_tickers():
             self._sim.add_ticker(ticker)
-            # Seed cache immediately so the ticker has a price right away
-            price = self._sim.get_price(ticker)
-            if price is not None:
-                self._cache.update(ticker=ticker, price=price)
+            self._seed_cache(ticker)  # Tradable right away, no wait for a tick
             logger.info("Simulator: added ticker %s", ticker)
 
     async def remove_ticker(self, ticker: str) -> None:
+        ticker = normalize_ticker(ticker)
         if self._sim:
             self._sim.remove_ticker(ticker)
         self._cache.remove(ticker)
@@ -256,6 +269,11 @@ class SimulatorDataSource(MarketDataSource):
 
     def get_tickers(self) -> list[str]:
         return self._sim.get_tickers() if self._sim else []
+
+    def _seed_cache(self, ticker: str) -> None:
+        """Publish the starting price, which doubles as the 'previous close'."""
+        price = self._sim.get_price(ticker)
+        self._cache.update(ticker=ticker, price=price, previous_close=price)
 
     async def _run_loop(self) -> None:
         """Core loop: step the simulation, write to cache, sleep."""
