@@ -13,7 +13,10 @@ export default function PriceChart({ ticker, getHistory }: PriceChartProps) {
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Line"> | null>(null);
 
-  // Create chart once
+  const hasTicker = ticker !== null;
+
+  // Create the chart once its container exists: it is only rendered when there is a
+  // ticker, and the ticker is still null on first render (the watchlist loads later)
   useEffect(() => {
     if (!containerRef.current) return;
 
@@ -39,6 +42,8 @@ export default function PriceChart({ ticker, getHistory }: PriceChartProps) {
         borderColor: "#30363d",
         timeVisible: true,
         secondsVisible: false,
+        // Without a cap, fitContent() on the first single point zooms in to ~2 visible bars
+        maxBarSpacing: 12,
       },
     });
 
@@ -66,7 +71,7 @@ export default function PriceChart({ ticker, getHistory }: PriceChartProps) {
       chartRef.current = null;
       seriesRef.current = null;
     };
-  }, []);
+  }, [hasTicker]);
 
   // Update data when ticker or history changes
   useEffect(() => {
