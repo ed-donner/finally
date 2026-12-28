@@ -1,10 +1,10 @@
 # Change Review
 
-Scope: all working tree changes since `HEAD` (`d0e50f6`), including tracked edits, the deleted reviewer agent, and the untracked hook script and Python version file.
+Scope: working tree changes since `HEAD` (`d4a307f`), excluding this review output. The only substantive change is `.claude/settings.json`.
 
 ## Summary
 
-The README now reflects that only the market data component is implemented and gives a useful way to run its demo. The Python version pin matches the backend's `>=3.12` requirement. The Stop hook uses a content fingerprint to avoid rerunning unchanged reviews and propagates Codex failures. I found one small documentation inconsistency.
+The settings enable the repository's independent reviewer plugin. Replacing the enabled plugin map also disables three previously enabled plugins. I found one low-priority potential regression.
 
 ## Findings
 
@@ -18,5 +18,5 @@ None.
 
 ### Low
 
-1. **The project structure says all backend code lives in `app/`, but the documented runnable demo is outside it**: `README.md:66`
-   The structure comment `backend/ # FastAPI uv project (all code in app/)` conflicts with the new Quick Start command, which runs `backend/market_data_demo.py`. This can mislead contributors about where executable backend code belongs. Update the comment to mention the demo script, or move the demo under `app/` and adjust the command.
+1. **The plugin update disables three existing plugins**: `.claude/settings.json:3`
+   The new `enabledPlugins` object removes `frontend-design`, `context7`, and `playwright` while enabling `independent-reviewer`. If the intent is to add the reviewer, this also removes those tools from Claude Code sessions and may disrupt existing workflows. Keep the existing entries alongside the reviewer unless their removal is deliberate.
