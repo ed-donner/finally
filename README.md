@@ -1,62 +1,85 @@
 # FinAlly — AI Trading Workstation
 
-A visually stunning AI-powered trading workstation that streams live market data, simulates portfolio trading, and integrates an LLM chat assistant that can analyze positions and execute trades via natural language.
+FinAlly (Finance Ally) will be a trading terminal for a simulated portfolio. It is designed to stream live market data, let you trade with $10,000 of virtual cash, and include an AI assistant that can analyze your positions and place trades for you. So far, only the market data component is built.
 
-Built entirely by coding agents as a capstone project for an agentic AI coding course.
+It is the capstone project for an agentic AI coding course and is built entirely by coding agents.
 
-## Features
+## Status
 
-- **Live price streaming** via SSE with green/red flash animations
-- **Simulated portfolio** — $10k virtual cash, market orders, instant fills
-- **Portfolio visualizations** — heatmap (treemap), P&L chart, positions table
-- **AI chat assistant** — analyzes holdings, suggests and auto-executes trades
-- **Watchlist management** — track tickers manually or via AI
-- **Dark terminal aesthetic** — Bloomberg-inspired, data-dense layout
+The project is in progress. The full app cannot be run yet.
+
+| Component | State |
+|---|---|
+| Market data (simulator, Massive client, price cache, SSE stream) | Complete |
+| Portfolio, watchlist and chat APIs, SQLite database | Planned |
+| Next.js frontend | Planned |
+| Docker image and start/stop scripts | Planned |
+| Playwright end-to-end tests | Planned |
+
+## Try the market data demo
+
+You need [uv](https://docs.astral.sh/uv/) and Python 3.12 or later. No API keys are required.
+
+```bash
+cd backend
+uv sync --extra dev
+uv run market_data_demo.py
+```
+
+The demo shows simulated prices for 10 tickers updating in your terminal. It runs for 60 seconds, or until you press Ctrl+C.
+
+## Run the tests
+
+From `backend/`:
+
+```bash
+uv run --extra dev pytest
+uv run --extra dev ruff check .
+```
+
+## Planned features
+
+- Watchlist with streaming prices, green/red flashes and sparklines
+- Market orders with instant fills and no fees
+- Portfolio heatmap, P&L chart and positions table
+- AI chat that answers questions, executes trades and manages the watchlist
 
 ## Architecture
 
-Single Docker container serving everything on port 8000:
+The finished app will run as a single Docker container on port 8000.
 
-- **Frontend**: Next.js (static export) with TypeScript and Tailwind CSS
-- **Backend**: FastAPI (Python/uv) with SSE streaming
-- **Database**: SQLite with lazy initialization
-- **AI**: LiteLLM → OpenRouter (Cerebras inference) with structured outputs
-- **Market data**: Built-in GBM simulator (default) or Massive API (optional)
+- **Frontend:** Next.js and TypeScript, exported as static files and served by FastAPI
+- **Backend:** FastAPI, managed with uv
+- **Database:** SQLite, created and seeded on first use
+- **Live prices:** Server-Sent Events from `/api/stream/prices`
+- **AI:** OpenAI API through LiteLLM, with structured outputs
+- **Market data:** built-in simulator by default, or the Massive (Polygon.io) API
 
-## Quick Start
+## Configuration
 
-```bash
-# Clone and configure
-cp .env.example .env
-# Add your OPENROUTER_API_KEY to .env
+These settings are for the full app. Copy `.env.example` to `.env` in the project root and fill in your values. `.env` must not be committed.
 
-# Run with Docker
-docker build -t finally .
-docker run -v finally-data:/app/db -p 8000:8000 --env-file .env finally
-
-# Open http://localhost:8000
-```
-
-## Environment Variables
-
-| Variable | Required | Description |
+| Variable | Required | Purpose |
 |---|---|---|
-| `OPENROUTER_API_KEY` | Yes | OpenRouter API key for AI chat |
-| `MASSIVE_API_KEY` | No | Massive (Polygon.io) key for real market data; omit to use simulator |
-| `LLM_MOCK` | No | Set `true` for deterministic mock LLM responses (testing) |
+| `OPENAI_API_KEY` | For AI chat | OpenAI API key |
+| `MASSIVE_API_KEY` | No | Uses real market data instead of the simulator |
+| `LLM_MOCK` | No | Set to `true` for fixed mock chat responses in testing |
 
-## Project Structure
+## Repository layout
 
 ```
 finally/
-├── frontend/    # Next.js static export
-├── backend/     # FastAPI uv project
-├── planning/    # Project documentation and agent contracts
-├── test/        # Playwright E2E tests
-├── db/          # SQLite volume mount (runtime)
-└── scripts/     # Start/stop helpers
+├── backend/     # FastAPI project: market data code, tests and demo
+├── planning/    # Specification and agent documentation
+└── .env.example # Configuration template
 ```
+
+## Documentation
+
+- [Project specification](planning/PLAN.md)
+- [Market data summary](planning/MARKET_DATA_SUMMARY.md)
+- [Backend developer guide](backend/CLAUDE.md)
 
 ## License
 
-See [LICENSE](LICENSE).
+[MIT](LICENSE)
