@@ -51,7 +51,6 @@ Set these in a `.env` file in the project root (gitignored). None are needed for
 
 - `backend/` — Python backend ([details](backend/README.md))
 - `planning/` — project spec and [market data summary](planning/MARKET_DATA_SUMMARY.md)
-- `independent-reviewer/` — Claude Code plugin that runs a Codex review when a session stops
 
 ## License
 
