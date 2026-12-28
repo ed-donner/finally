@@ -1,30 +1,14 @@
 # FinAlly — AI Trading Workstation
 
-An AI-powered trading workstation: live market data streaming, a simulated $10k portfolio, and an LLM chat assistant that can analyze positions and execute trades. Built by coding agents as the capstone of an agentic AI coding course.
+A Bloomberg-style trading terminal with an AI copilot: live streaming prices, a simulated $10,000 portfolio, and a chat assistant that can analyze positions and place trades. Built by coding agents as the capstone of an agentic AI coding course.
 
-> **Status:** the market data component is complete (`backend/app/market/`). The rest of the platform is in progress — see `planning/PLAN.md`.
-
-## Features
-
-- Live prices over SSE with green/red flash animations and sparklines
-- Simulated trading — market orders, instant fills, fractional shares
-- Portfolio heatmap, P&L chart and positions table
-- AI chat assistant that analyzes holdings and auto-executes trades and watchlist changes
-- Dark, data-dense terminal aesthetic
-
-## Architecture
-
-One Docker container on port 8000:
-
-- **Frontend**: Next.js + TypeScript + Tailwind (static export)
-- **Backend**: FastAPI (Python, `uv`), SSE streaming
-- **Database**: SQLite, lazily initialized and seeded
-- **AI**: LiteLLM → OpenRouter (Cerebras), structured outputs
-- **Market data**: built-in GBM simulator, or Massive (Polygon.io) API if a key is set
+> **Status:** in progress. Only the market data component (`backend/app/market/`) is built so far. The API, database, frontend, AI chat and Docker setup are specified in [planning/PLAN.md](planning/PLAN.md).
 
 ## Quick Start
 
-Try the market data simulator (the part that exists today) as a live terminal dashboard:
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.12+.
+
+Run the market simulator as a live terminal dashboard:
 
 ```bash
 cd backend
@@ -32,43 +16,43 @@ uv sync
 uv run market_data_demo.py
 ```
 
-**Planned** (once `.env.example`, `Dockerfile` and `docker-compose.yml` exist):
-
-```bash
-cp .env.example .env    # then add your OPENROUTER_API_KEY
-docker compose up -d --build   # open http://localhost:8000
-docker compose down            # data is kept in the finally-data volume
-```
-
-## Environment Variables
-
-| Variable | Required | Description |
-|---|---|---|
-| `OPENROUTER_API_KEY` | For AI chat | OpenRouter API key; without it chat returns a "not configured" message |
-| `MASSIVE_API_KEY` | No | Real market data; omit to use the simulator |
-| `LLM_MOCK` | No | `true` for deterministic mock LLM responses (testing) |
-
-## Development
+Run the tests and linter:
 
 ```bash
 cd backend
-uv sync --extra dev   # includes pytest and ruff
+uv sync --extra dev
 uv run pytest
+uv run ruff check .
 ```
 
-The API server (`uv run uvicorn app.main:app --reload`) will be available once `app/main.py` is built.
+## Planned Architecture
 
-## Project Structure
+A single Docker container serving everything on port 8000:
 
-```
-finally/
-├── frontend/    # Next.js static export
-├── backend/     # FastAPI uv project (all code in app/)
-├── planning/    # Specs and agent contracts (start with PLAN.md)
-├── test/        # Playwright E2E tests
-└── db/          # SQLite volume mount (runtime)
-```
+| Layer | Technology |
+|---|---|
+| Frontend | Next.js, TypeScript, Tailwind (static export) |
+| Backend | FastAPI, managed with `uv` |
+| Live prices | Server-Sent Events, from a built-in simulator or the Massive (Polygon.io) API |
+| Database | SQLite |
+| AI chat | LiteLLM → OpenRouter (Cerebras) |
+
+## Configuration
+
+Set these in a `.env` file in the project root (gitignored). None are needed for the demo above.
+
+| Variable | Purpose |
+|---|---|
+| `OPENROUTER_API_KEY` | Enables AI chat (planned) |
+| `MASSIVE_API_KEY` | Uses real market data; leave unset for the simulator |
+| `LLM_MOCK` | `true` returns fixed AI responses for testing (planned) |
+
+## Project Layout
+
+- `backend/` — Python backend ([details](backend/README.md))
+- `planning/` — project spec and [market data summary](planning/MARKET_DATA_SUMMARY.md)
+- `independent-reviewer/` — Claude Code plugin that runs a Codex review when a session stops
 
 ## License
 
-See [LICENSE](LICENSE).
+[MIT](LICENSE)
