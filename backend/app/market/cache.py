@@ -11,7 +11,7 @@ from .models import PriceUpdate
 class PriceCache:
     """Thread-safe in-memory cache of the latest price for each ticker.
 
-    Writers: SimulatorDataSource or MassiveDataSource (one at a time).
+    Writer: the active MarketDataSource (SimulatorDataSource).
     Readers: SSE streaming endpoint, portfolio valuation, trade execution.
     """
 
@@ -20,7 +20,13 @@ class PriceCache:
         self._lock = Lock()
         self._version: int = 0  # Monotonically increasing; bumped on every update
 
-    def update(self, ticker: str, price: float, timestamp: float | None = None) -> PriceUpdate:
+    def update(
+        self,
+        ticker: str,
+        price: float,
+        timestamp: float | None = None,
+        previous_close: float | None = None,
+    ) -> PriceUpdate:
         """Record a new price for a ticker. Returns the created PriceUpdate.
 
         Automatically computes direction and change from the previous price.
@@ -30,12 +36,15 @@ class PriceCache:
             ts = timestamp or time.time()
             prev = self._prices.get(ticker)
             previous_price = prev.price if prev else price
+            if previous_close is None and prev:
+                previous_close = prev.previous_close  # Carry forward
 
             update = PriceUpdate(
                 ticker=ticker,
                 price=round(price, 2),
                 previous_price=round(previous_price, 2),
                 timestamp=ts,
+                previous_close=previous_close,
             )
             self._prices[ticker] = update
             self._version += 1
@@ -59,7 +68,8 @@ class PriceCache:
     def remove(self, ticker: str) -> None:
         """Remove a ticker from the cache (e.g., when removed from watchlist)."""
         with self._lock:
-            self._prices.pop(ticker, None)
+            if self._prices.pop(ticker, None) is not None:
+                self._version += 1  # Tell SSE clients the ticker is gone
 
     @property
     def version(self) -> int:

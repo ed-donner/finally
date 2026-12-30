@@ -6,11 +6,12 @@ import asyncio
 import logging
 import math
 import random
+import zlib
 
 import numpy as np
 
 from .cache import PriceCache
-from .interface import MarketDataSource
+from .interface import MarketDataSource, normalize_ticker
 from .seed_prices import (
     CORRELATION_GROUPS,
     CROSS_GROUP_CORR,
@@ -23,6 +24,13 @@ from .seed_prices import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def seed_price(ticker: str) -> float:
+    """Starting price. Unknown tickers get a stable value in $50-$300."""
+    if ticker in SEED_PRICES:
+        return SEED_PRICES[ticker]
+    return 50.0 + zlib.crc32(ticker.encode()) % 25_000 / 100
 
 
 class GBMSimulator:
@@ -39,13 +47,14 @@ class GBMSimulator:
         Z      = correlated standard normal random variable
 
     The tiny dt (~8.5e-8 for 500ms ticks over 252 trading days * 6.5h/day)
-    produces sub-cent moves per tick that accumulate naturally over time.
+    produces moves of a few cents per tick that accumulate naturally over time.
     """
 
     # 500ms expressed as a fraction of a trading year
     # 252 trading days * 6.5 hours/day * 3600 seconds/hour = 5,896,800 seconds
     TRADING_SECONDS_PER_YEAR = 252 * 6.5 * 3600  # 5,896,800
     DEFAULT_DT = 0.5 / TRADING_SECONDS_PER_YEAR  # ~8.48e-8
+    SHOCK_DECAY = 0.5 ** (1 / 120)  # Per tick; half-life 120 ticks = 60 seconds
 
     def __init__(
         self,
@@ -58,7 +67,8 @@ class GBMSimulator:
 
         # Per-ticker state
         self._tickers: list[str] = []
-        self._prices: dict[str, float] = {}
+        self._prices: dict[str, float] = {}  # GBM path, excluding shocks
+        self._shocks: dict[str, float] = {}  # Decaying log-price offset
         self._params: dict[str, dict[str, float]] = {}
 
         # Cholesky decomposition of the correlation matrix (for correlated moves)
@@ -100,20 +110,14 @@ class GBMSimulator:
             diffusion = sigma * math.sqrt(self._dt) * z_correlated[i]
             self._prices[ticker] *= math.exp(drift + diffusion)
 
-            # Random event: ~0.1% chance per tick per ticker
-            # With 10 tickers at 2 ticks/sec, expect an event ~every 50 seconds
+            # Random event: ~0.1% chance per tick per ticker, fading over minutes
+            self._shocks[ticker] *= self.SHOCK_DECAY
             if random.random() < self._event_prob:
-                shock_magnitude = random.uniform(0.02, 0.05)
-                shock_sign = random.choice([-1, 1])
-                self._prices[ticker] *= 1 + shock_magnitude * shock_sign
-                logger.debug(
-                    "Random event on %s: %.1f%% %s",
-                    ticker,
-                    shock_magnitude * 100,
-                    "up" if shock_sign > 0 else "down",
-                )
+                shock = random.uniform(0.02, 0.05) * random.choice([-1, 1])
+                self._shocks[ticker] += math.log1p(shock)
+                logger.debug("Random event on %s: %+.1f%%", ticker, shock * 100)
 
-            result[ticker] = round(self._prices[ticker], 2)
+            result[ticker] = round(self.get_price(ticker), 2)
 
         return result
 
@@ -131,11 +135,14 @@ class GBMSimulator:
         self._tickers.remove(ticker)
         del self._prices[ticker]
         del self._params[ticker]
+        del self._shocks[ticker]
         self._rebuild_cholesky()
 
     def get_price(self, ticker: str) -> float | None:
         """Current price for a ticker, or None if not tracked."""
-        return self._prices.get(ticker)
+        if ticker not in self._prices:
+            return None
+        return self._prices[ticker] * math.exp(self._shocks[ticker])
 
     def get_tickers(self) -> list[str]:
         """Return the list of currently tracked tickers."""
@@ -148,7 +155,8 @@ class GBMSimulator:
         if ticker in self._prices:
             return
         self._tickers.append(ticker)
-        self._prices[ticker] = SEED_PRICES.get(ticker, random.uniform(50.0, 300.0))
+        self._prices[ticker] = seed_price(ticker)
+        self._shocks[ticker] = 0.0
         self._params[ticker] = TICKER_PARAMS.get(ticker, dict(DEFAULT_PARAMS))
 
     def _rebuild_cholesky(self) -> None:
@@ -185,7 +193,7 @@ class GBMSimulator:
         tech = CORRELATION_GROUPS["tech"]
         finance = CORRELATION_GROUPS["finance"]
 
-        # TSLA is in tech set but behaves independently
+        # TSLA behaves independently
         if t1 == "TSLA" or t2 == "TSLA":
             return TSLA_CORR
 
@@ -217,6 +225,7 @@ class SimulatorDataSource(MarketDataSource):
         self._task: asyncio.Task | None = None
 
     async def start(self, tickers: list[str]) -> None:
+        tickers = [normalize_ticker(t) for t in tickers]
         self._sim = GBMSimulator(
             tickers=tickers,
             event_probability=self._event_prob,
@@ -225,7 +234,7 @@ class SimulatorDataSource(MarketDataSource):
         for ticker in tickers:
             price = self._sim.get_price(ticker)
             if price is not None:
-                self._cache.update(ticker=ticker, price=price)
+                self._cache.update(ticker, price, previous_close=price)
         self._task = asyncio.create_task(self._run_loop(), name="simulator-loop")
         logger.info("Simulator started with %d tickers", len(tickers))
 
@@ -240,15 +249,17 @@ class SimulatorDataSource(MarketDataSource):
         logger.info("Simulator stopped")
 
     async def add_ticker(self, ticker: str) -> None:
-        if self._sim:
+        ticker = normalize_ticker(ticker)
+        if self._sim and ticker not in self._sim.get_tickers():
             self._sim.add_ticker(ticker)
             # Seed cache immediately so the ticker has a price right away
             price = self._sim.get_price(ticker)
             if price is not None:
-                self._cache.update(ticker=ticker, price=price)
+                self._cache.update(ticker, price, previous_close=price)
             logger.info("Simulator: added ticker %s", ticker)
 
     async def remove_ticker(self, ticker: str) -> None:
+        ticker = normalize_ticker(ticker)
         if self._sim:
             self._sim.remove_ticker(ticker)
         self._cache.remove(ticker)

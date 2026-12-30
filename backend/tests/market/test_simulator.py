@@ -1,7 +1,9 @@
 """Tests for GBMSimulator."""
 
+import pytest
+
 from app.market.seed_prices import SEED_PRICES
-from app.market.simulator import GBMSimulator
+from app.market.simulator import GBMSimulator, seed_price
 
 
 class TestGBMSimulator:
@@ -52,8 +54,8 @@ class TestGBMSimulator:
         sim = GBMSimulator(tickers=["AAPL"])
         sim.remove_ticker("NOPE")  # Should not raise
 
-    def test_unknown_ticker_gets_random_seed_price(self):
-        """Test that unknown tickers get random seed prices."""
+    def test_unknown_ticker_gets_seed_price_in_range(self):
+        """Test that unknown tickers start between $50 and $300."""
         sim = GBMSimulator(tickers=["ZZZZ"])
         price = sim.get_price("ZZZZ")
         assert price is not None
@@ -129,3 +131,31 @@ class TestGBMSimulator:
         if '.' in price_str:
             decimal_part = price_str.split('.')[1]
             assert len(decimal_part) <= 2
+
+    def test_unknown_seed_price_is_stable(self):
+        """Test the exact value, so a restart cannot move the price."""
+        assert seed_price("PYPL") == 179.90
+        assert seed_price("ZZZZ") != seed_price("PYPL")
+
+    def test_shock_fades_with_60_second_half_life(self):
+        """Test that a shock halves after 120 ticks."""
+        sim = GBMSimulator(tickers=["AAPL"], event_probability=0)
+        sim._shocks["AAPL"] = 0.04
+        for _ in range(120):
+            sim.step()
+        assert sim._shocks["AAPL"] == pytest.approx(0.02)
+
+    def test_shock_moves_price(self):
+        """Test that an event moves the price 2-5%, as seen by step and get_price."""
+        sim = GBMSimulator(tickers=["AAPL"], event_probability=1.0)
+        price = sim.step()["AAPL"]
+        assert 0.019 < abs(price / SEED_PRICES["AAPL"] - 1) < 0.051
+        assert price == round(sim.get_price("AAPL"), 2)
+
+    def test_re_added_ticker_has_no_leftover_shock(self):
+        """Test that removing a ticker clears its shock."""
+        sim = GBMSimulator(tickers=["AAPL"], event_probability=1.0)
+        sim.step()
+        sim.remove_ticker("AAPL")
+        sim.add_ticker("AAPL")
+        assert sim.get_price("AAPL") == SEED_PRICES["AAPL"]
