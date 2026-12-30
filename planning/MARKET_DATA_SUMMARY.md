@@ -41,7 +41,7 @@ MarketDataSource (ABC)
 
 ## Test Suite
 
-**63 tests, all passing.** 4 test modules in `backend/tests/market/`.
+**67 tests, all passing.** 5 test modules in `backend/tests/market/`.
 
 | Module | Tests | Coverage |
 |--------|-------|----------|
@@ -49,8 +49,9 @@ MarketDataSource (ABC)
 | test_cache.py | 15 | cache.py: 100% |
 | test_simulator.py | 23 | simulator.py: 98% |
 | test_simulator_source.py | 12 | (integration tests) |
+| test_stream.py | 4 | SSE event generator and router |
 
-Overall coverage: 91%.
+Overall coverage: 99%.
 
 ## Code Review & Fixes Applied
 
@@ -61,6 +62,13 @@ A comprehensive code review identified 7 issues. All were resolved; the five tha
 3. **Public `get_tickers()`** — added to `GBMSimulator` to avoid private attribute access
 4. **Correlation constants cleaned up** — removed unused `DEFAULT_CORR`, consolidated into `CROSS_GROUP_CORR`
 5. **Unused test imports removed** — `pytest`, `math`, `asyncio` cleaned from 4 test files
+
+## Stream Fixes (2026-12-30)
+
+1. **Router per call** — `create_stream_router()` builds its own router; it was shared, so a second app streamed the first app's prices
+2. **Empty snapshot** — removing the last ticker now sends `{}`; previously clients kept showing it
+
+Still to do: run Uvicorn with `--timeout-graceful-shutdown 3`, or an open stream blocks shutdown. See `MARKET_DATA_DESIGN.md`.
 
 ## Demo
 
