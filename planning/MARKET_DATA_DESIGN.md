@@ -19,15 +19,16 @@ Much of this is already built in `backend/app/market/`. Each code section below 
 | `app/market/interface.py` | Existing | `MarketDataSource`, the contract for a price source |
 | `app/market/seed_prices.py` | Existing | Starting prices, volatility, correlations |
 | `app/market/simulator.py` | Existing | Price maths and the background task |
-| `app/market/stream.py` | **Change** | SSE endpoint; two bugs to fix |
+| `app/market/stream.py` | Existing | SSE endpoint |
 | `app/market/tracking.py` | **New** | Ticker validation, and syncing with the database |
 | `app/market/__init__.py` | **Change** | Export the two new functions |
 | `app/tickers.py`, `app/watchlist.py`, `app/main.py` | **New** | Wiring into the app |
-| `tests/market/test_stream.py`, `test_tracking.py` | **New** | Tests for the above |
+| `tests/market/test_stream.py` | Existing | Stream tests |
+| `tests/market/test_tracking.py` | **New** | Tracking tests |
 
 ### Problems found in the existing code
 
-I reproduced all three while writing this design.
+I reproduced all three while writing this design. Problems 1 and 2 are now fixed in `stream.py`; problem 3 is fixed by the start command, once the Dockerfile exists.
 
 | # | Problem | Effect | Fix |
 |---|---|---|---|
@@ -658,7 +659,7 @@ Points that matter to callers:
 - **Unknown tickers get a stable starting price,** derived from the symbol, so it is the same after a restart.
 - **Not thread-safe.** Call `add_ticker` and `remove_ticker` only from the event loop (see section 9).
 
-## 8. SSE stream (Change)
+## 8. SSE stream (Existing)
 
 `GET /api/stream/prices` checks the cache every 500ms and sends all prices in one event if anything changed. Ten tickers make an event of about 2.2 KB.
 
@@ -1105,9 +1106,9 @@ export function usePrices() {
 
 ## 13. Tests
 
-The existing 63 tests cover the models, cache and simulator. Add these two files. They need no new dependencies.
+The existing 67 tests cover the models, cache, simulator and stream. Add `test_tracking.py`. It needs no new dependencies.
 
-`backend/tests/market/test_stream.py`
+`backend/tests/market/test_stream.py` (Existing)
 
 ```python
 """Tests for the SSE stream."""
@@ -1173,7 +1174,7 @@ class TestStream:
 
 The tests call the generator directly because the stream never ends, which makes it awkward to test through an HTTP client.
 
-`backend/tests/market/test_tracking.py`
+`backend/tests/market/test_tracking.py` (New)
 
 ```python
 """Tests for ticker validation and tracking."""
@@ -1230,7 +1231,7 @@ cd backend && uv run --extra dev pytest && uv run --extra dev ruff check app tes
 
 ## 15. Implementation order
 
-1. Apply the changes to `stream.py`; add `test_stream.py`.
+1. Done: fix `stream.py` and add `test_stream.py`.
 2. Add `tracking.py`, update `__init__.py`, and add `test_tracking.py`.
 3. Once `db.connect()` and the schema exist, add `tickers.py`, `main.py` and `watchlist.py`.
 4. Call `sync_market` from the trade and chat endpoints.
