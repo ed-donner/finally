@@ -136,3 +136,35 @@ class TestSimulatorDataSource:
         # Just verify it starts and stops cleanly
         await asyncio.sleep(0.2)
         await source.stop()
+
+    async def test_tickers_are_normalized(self):
+        """Test that case and whitespace variants are one ticker."""
+        cache = PriceCache()
+        source = SimulatorDataSource(price_cache=cache, update_interval=0.1)
+        await source.start([" aapl "])
+        await source.add_ticker("Aapl")
+        await source.add_ticker("tsla")
+        assert source.get_tickers() == ["AAPL", "TSLA"]
+
+        await source.remove_ticker(" tsla")
+        assert source.get_tickers() == ["AAPL"]
+        assert cache.get("TSLA") is None
+
+        await source.stop()
+
+    async def test_previous_close_stays_fixed(self):
+        """Test that the daily reference survives ticks and a duplicate add."""
+        cache = PriceCache()
+        source = SimulatorDataSource(
+            price_cache=cache, update_interval=0.01, event_probability=1.0
+        )
+        await source.start(["AAPL"])
+        await source.add_ticker("PYPL")
+        await asyncio.sleep(0.05)
+        await source.add_ticker("PYPL")
+
+        assert cache.get("AAPL").previous_close == 190.00
+        assert cache.get("PYPL").previous_close == 179.90
+        assert cache.get("AAPL").day_change_percent != 0
+
+        await source.stop()

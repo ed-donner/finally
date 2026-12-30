@@ -101,3 +101,20 @@ class TestPriceCache:
         cache = PriceCache()
         update = cache.update("AAPL", 190.12345)
         assert update.price == 190.12
+
+    def test_previous_close_carried_forward(self):
+        """Test that later updates keep previous_close until it is replaced."""
+        cache = PriceCache()
+        cache.update("AAPL", 190.00, previous_close=188.00)
+        assert cache.update("AAPL", 191.00).previous_close == 188.00
+        assert cache.update("AAPL", 191.00, previous_close=189.00).previous_close == 189.00
+
+    def test_remove_bumps_version(self):
+        """Test that SSE clients are told about a removal, but not a no-op."""
+        cache = PriceCache()
+        cache.update("AAPL", 190.00)
+        version = cache.version
+        cache.remove("AAPL")
+        assert cache.version == version + 1
+        cache.remove("AAPL")
+        assert cache.version == version + 1

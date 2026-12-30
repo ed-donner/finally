@@ -5,6 +5,11 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 
+def normalize_ticker(ticker: str) -> str:
+    """Canonical form used as the key everywhere: trimmed, upper case."""
+    return ticker.strip().upper()
+
+
 class MarketDataSource(ABC):
     """Contract for market data providers.
 
@@ -13,7 +18,7 @@ class MarketDataSource(ABC):
     it reads from the cache.
 
     Lifecycle:
-        source = create_market_data_source(cache)
+        source = SimulatorDataSource(cache)
         await source.start(["AAPL", "GOOGL", ...])
         # ... app runs ...
         await source.add_ticker("TSLA")
