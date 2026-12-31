@@ -1,0 +1,34 @@
+# Run by hand from the Actions tab. Creates one issue per file in .github/plan/.
+# The first line of each file is the title; the rest is the body.
+# Issues whose title already exists (open or closed) are skipped.
+name: Create plan issues
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: plan-issues
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          existing=$(gh issue list --state all --limit 1000 --json title --jq '.[].title')
+          for file in .github/plan/*.md; do
+            title=$(head -n 1 "$file" | sed 's/^# //')
+            if grep -Fxq -- "$title" <<< "$existing"; then
+              echo "Exists: $title"
+            else
+              tail -n +2 "$file" | gh issue create --title "$title" --body-file -
+            fi
+          done

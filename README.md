@@ -1,61 +1,60 @@
-# FinAlly — AI Trading Workstation
+# FinAlly: AI Trading Workstation
 
-A visually stunning AI-powered trading workstation that streams live market data, simulates portfolio trading, and integrates an LLM chat assistant that can analyze positions and execute trades via natural language.
+FinAlly (Finance Ally) is a Bloomberg-style trading terminal with an AI copilot. It is designed to stream live prices, let you trade a simulated $10,000 portfolio, and include a chat assistant that can analyze positions and execute trades for you.
 
-Built entirely by coding agents as a capstone project for an agentic AI coding course.
+It is the capstone project for an agentic AI coding course, built entirely by coding agents.
 
-## Features
+## Status
 
-- **Live price streaming** via SSE with green/red flash animations
-- **Simulated portfolio** — $10k virtual cash, market orders, instant fills
-- **Portfolio visualizations** — heatmap (treemap), P&L chart, positions table
-- **AI chat assistant** — analyzes holdings, suggests and auto-executes trades
-- **Watchlist management** — track tickers manually or via AI
-- **Dark terminal aesthetic** — Bloomberg-inspired, data-dense layout
+| Component | State |
+|---|---|
+| Market data (simulator, Massive client, price cache, SSE stream) | Complete |
+| Database, portfolio and watchlist APIs | Planned |
+| Frontend | Planned |
+| AI chat | Planned |
+| Docker packaging and E2E tests | Planned |
 
-## Architecture
-
-Single Docker container serving everything on port 8000:
-
-- **Frontend**: Next.js (static export) with TypeScript and Tailwind CSS
-- **Backend**: FastAPI (Python/uv) with SSE streaming
-- **Database**: SQLite with lazy initialization
-- **AI**: LiteLLM → OpenRouter (Cerebras inference) with structured outputs
-- **Market data**: Built-in GBM simulator (default) or Massive API (optional)
+The full app can't be run yet, but you can try the market data demo below.
 
 ## Quick Start
 
+Requires [uv](https://docs.astral.sh/uv/). Use Python 3.12 as shown: some locked dependencies have no prebuilt wheels for the newest Python versions.
+
 ```bash
-# Clone and configure
-cp .env.example .env
-# Add your OPENROUTER_API_KEY to .env
-
-# Run with Docker
-docker build -t finally .
-docker run -v finally-data:/app/db -p 8000:8000 --env-file .env finally
-
-# Open http://localhost:8000
+cd backend
+uv sync --python 3.12 --extra dev
+uv run market_data_demo.py        # Live terminal dashboard with simulated prices
+uv run --extra dev pytest         # Run the tests
 ```
 
-## Environment Variables
+## Architecture
 
-| Variable | Required | Description |
-|---|---|---|
-| `OPENROUTER_API_KEY` | Yes | OpenRouter API key for AI chat |
-| `MASSIVE_API_KEY` | No | Massive (Polygon.io) key for real market data; omit to use simulator |
-| `LLM_MOCK` | No | Set `true` for deterministic mock LLM responses (testing) |
+The finished app will run as a single Docker container on port 8000:
 
-## Project Structure
+- **Frontend:** Next.js and TypeScript, exported as static files
+- **Backend:** FastAPI, managed with uv
+- **Database:** SQLite
+- **Live prices:** Server-Sent Events
+- **AI:** LiteLLM via OpenRouter, with Cerebras inference
+
+## Configuration
+
+Set these in a `.env` file in the project root. The demo needs none of them.
+
+| Variable | Purpose |
+|---|---|
+| `OPENROUTER_API_KEY` | Will be required for AI chat |
+| `MASSIVE_API_KEY` | Optional. Uses real market data instead of the simulator |
+| `LLM_MOCK` | Optional. `true` will return fixed AI responses for testing |
+
+## Project Layout
 
 ```
-finally/
-├── frontend/    # Next.js static export
-├── backend/     # FastAPI uv project
-├── planning/    # Project documentation and agent contracts
-├── test/        # Playwright E2E tests
-├── db/          # SQLite volume mount (runtime)
-└── scripts/     # Start/stop helpers
+backend/     FastAPI project: market data code and tests
+planning/    Project specification and agent documentation
 ```
+
+See [planning/PLAN.md](planning/PLAN.md) for the full specification and [backend/CLAUDE.md](backend/CLAUDE.md) for the market data API.
 
 ## License
 

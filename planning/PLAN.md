@@ -454,3 +454,115 @@ The container is designed to deploy to AWS App Runner, Render, or any container 
 - Portfolio visualization: heatmap renders with correct colors, P&L chart has data points
 - AI chat (mocked): send a message, receive a response, trade execution appears inline
 - SSE resilience: disconnect and verify reconnection
+
+---
+
+## 13. Review: Questions, Clarifications and Simplifications
+
+*Reviewed 2026-12-29 against the plan and the completed market data code in `backend/app/market/`. Nothing in sections 1-12 has been changed. Each item includes a proposed default, so work can proceed unless someone objects.*
+
+### 13.1 Resolve before building
+
+These would cause bugs, or lead agents to build incompatible pieces.
+
+1. **The volume mount hides `backend/db/`.** If the Dockerfile copies `backend/` to `/app`, the schema code lands in `/app/db`, which is also the volume mount point (sections 4 and 11). The volume would mask that code or serve a stale copy of it after a rebuild. The wheel config also packages only `app`, so `backend/db/` is not included.
+   *Proposal:* put schema and seed code in `backend/app/db/`, and reserve `/app/db` for the SQLite file.
+
+2. **Removing a watched ticker that is still held breaks its valuation.** `remove_ticker()` also deletes the price from the cache, so the position can no longer be valued or sold. Section 6 says to track "all watched tickers", which has the same gap.
+   *Proposal:* track the union of watchlist and open positions. Stop tracking a ticker only when it is in neither, and load the same union at startup.
+
+3. **"Daily change %" has no data source.** `change_percent` in the SSE payload compares against the previous tick (~500ms), not the previous close. The UI would show near-zero values that flicker.
+   *Proposal:* define it as change since a per-ticker session reference price: the first price seen since server start, or the previous close with Massive. Add `reference_price` to the payload, and label it "session change" in simulator mode.
+
+4. **Simulator prices reset on restart, but positions persist.** Prices return to the seeds (e.g. AAPL $190) each time the server starts, so P&L and the portfolio chart jump.
+   *Question:* is that acceptable? *Proposal:* accept and document it. The alternative is to persist the last prices and resume from them.
+
+5. **The LLM cannot report a failed trade as described.** Section 9 makes one LLM call and then executes trades, so `message` is written before the outcome is known. It may say "Bought 10 AAPL" when the trade was rejected.
+   *Proposal:* keep the single call. Return a per-action status and error, show it inline in the UI, and include it in the history sent on the next turn.
+
+6. **API response shapes are not specified.** Section 8 lists only paths, and frontend and backend will be built by separate agents. See 13.2 for a proposed contract.
+
+7. **`.gitignore` problems.** The Python template's `lib/` rule ignores `frontend/lib/` and `frontend/src/lib/`, a common location for Next.js code, so those files would silently go uncommitted. Conversely, `db/finally.db`, `node_modules/`, `.next/` and `out/` have no ignore rules today.
+   *Proposal:* change `lib/` to `/backend/lib/`, and add the missing rules.
+
+### 13.2 Proposed API contract
+
+Errors use FastAPI's default shape, `{"detail": "..."}`: 400 for a business rule failure, 404 for not found, 422 for a malformed body.
+
+| Endpoint | Response |
+|---|---|
+| `GET /api/portfolio` | `{cash_balance, total_value, unrealized_pnl, positions: [{ticker, quantity, avg_cost, current_price, market_value, unrealized_pnl, pnl_percent}]}` |
+| `POST /api/portfolio/trade` | `{trade: {ticker, side, quantity, price, executed_at}, portfolio}` where `portfolio` is as above |
+| `GET /api/portfolio/history` | `[{recorded_at, total_value}]`, oldest first |
+| `GET /api/watchlist` | `[{ticker, price, reference_price}]`, with `price` null until the first quote |
+| `POST` / `DELETE /api/watchlist` | The updated watchlist |
+| `POST /api/chat` (`{message}`) | `{message, trades: [{ticker, side, quantity, price, status, error}], watchlist_changes: [{ticker, action, status, error}]}` |
+| `GET /api/chat/history` (**new**) | `[{role, content, actions, created_at}]` |
+
+- **Chat history endpoint:** messages are stored, but nothing lets the UI reload them, so a page refresh appears to lose the conversation. *Question:* add the endpoint, or intentionally start with an empty panel?
+- **SSE wording:** section 6 says each event contains one ticker. The existing code sends one event holding *all* tickers as a map: `{"AAPL": {...}, "GOOGL": {...}}`. The plan should match the code.
+- **Timestamps:** SSE uses Unix seconds and the database uses ISO strings. Specify UTC for the ISO values so charts align.
+
+### 13.3 Questions and clarifications
+
+**Trading**
+
+1. Can a user trade a ticker that is not on the watchlist? *Proposal:* a buy adds it to the watchlist first.
+2. What happens when no price is cached yet? With Massive, a new ticker can wait up to 15 seconds. *Proposal:* reject with "Price not yet available"; never fill at a guess.
+3. What are the quantity rules? *Proposal:* greater than 0, up to 4 decimal places, no short selling. Delete the position when the remainder is effectively zero, to avoid floating-point residue.
+4. How does average cost behave? *Proposal:* weighted average on buys, unchanged on sells.
+5. Is realized P&L shown? *Proposal:* no. It is reflected in total value and recoverable from `trades`.
+6. Each trade should update cash, position and trade log in a single transaction, so that concurrent manual and AI trades cannot overspend.
+
+**Watchlist**
+
+7. What is a valid ticker? The simulator accepts any string and invents a $50-$300 price, so a typo looks like a real stock. It also does not normalize case, while the Massive client does. *Proposal:* uppercase, trim, and match `^[A-Z][A-Z.]{0,9}$` at the API layer.
+8. Should the watchlist have a size limit? *Proposal:* 50, in line with the simulator's stated `n < 50` assumption.
+
+**Chat**
+
+9. How much history is sent to the LLM? *Proposal:* the last 20 messages.
+10. In what order do actions run? *Proposal:* watchlist changes first, then trades in listed order. One failure does not block the rest.
+11. What happens on a timeout, a malformed response or a missing API key? *Proposal:* 30-second timeout, then a friendly assistant message with no actions. The rest of the app must work without a key.
+12. The `cerebras-inference` skill's examples use LiteLLM's synchronous `completion()`. Called directly in an async route, it would freeze price streaming for every client. *Proposal:* use `acompletion()` or `asyncio.to_thread()`.
+13. What does mock mode return? The E2E tests need fixed rules. *Proposal:* "buy N X" and "sell N X" produce that trade, "add X" and "remove X" produce that watchlist change, and anything else gets a fixed text reply.
+
+**Database and startup**
+
+14. "Lazy initialization on first request" conflicts with background tasks that need the watchlist at startup. *Proposal:* initialize in the FastAPI lifespan handler.
+15. Snapshots every 30 seconds add 2,880 rows a day, and the history endpoint has no limit. *Proposal:* return the most recent 24 hours. Also record one at startup so the chart is not empty.
+
+**Frontend**
+
+16. What does the main chart show at first? There is no price history endpoint, so it starts blank and resets on refresh. *Proposal:* accept this, share one buffer with the sparklines (capped at about 1,000 points per ticker), and select the first ticker by default.
+17. Section 10 calls Recharts canvas-based, but it renders SVG. Lightweight Charts is canvas-based but has no treemap. *Proposal:* Lightweight Charts for line charts and a small separate treemap.
+18. Live total value should be computed in the browser from SSE prices plus positions and cash. Refetch `/api/portfolio` only after a trade or chat action.
+19. Define the connection dot: green for `OPEN`, yellow for `CONNECTING`, red for `CLOSED`. Native `EventSource` stays in `CONNECTING` while retrying, so red will rarely appear.
+
+**Deployment**
+
+20. Section 11 says the project's `db/` directory maps to `/app/db`, but the command uses a named volume, `finally-data`. *Proposal:* keep the named volume and drop the top-level `db/` directory, unless students should be able to open the file directly.
+21. `.env.example` is described as committed but does not exist. `docker run --env-file .env` also fails if `.env` is missing, so the start scripts should create it from the example.
+22. Node 20 reached end of life in April 2026. *Proposal:* use a current LTS release, and `npm ci` in place of `npm install` for reproducible builds.
+23. The app has no authentication, so a public deployment lets anyone spend the OpenRouter key. *Proposal:* bind to `127.0.0.1:8000` locally, and put a warning beside the cloud deployment section.
+
+### 13.4 Opportunities to simplify
+
+In rough order of value:
+
+1. **Drop `docker-compose.yml`.** It duplicates the start scripts, giving two launch configurations to keep in sync.
+2. **Run Playwright from the host or CI against the normal container.** This removes `docker-compose.test.yml`, and browser dependencies still stay out of the production image.
+3. **Use natural primary keys.** `(user_id, ticker)` can be the key for `watchlist` and `positions`, and an autoincrement integer suits the log tables. The UUIDs are never referenced.
+4. **Reconsider `user_id`.** It appears in every table for a multi-user feature that is not planned. Dropping it simplifies every query. If it stays, keep it out of the API.
+5. **Always run `docker build` in the start scripts.** Layer caching makes repeat builds fast, removes the `--build` flag, and avoids running a stale image.
+6. **Make the Terraform/App Runner idea explicitly out of scope**, so that no agent spends time on it. SQLite also needs persistent storage, which not every container platform provides.
+7. **Build in vertical slices:** (a) database, portfolio and watchlist APIs; (b) UI with streaming and trading; (c) chat; (d) Docker and E2E. Each slice can be demonstrated on its own.
+
+### 13.5 Decisions needed from the project owner
+
+Everything else can follow the proposed defaults. These change the product or its scope:
+
+- [ ] Are price resets on restart acceptable? (13.1, item 4)
+- [ ] Should chat history survive a page refresh? (13.2)
+- [ ] Keep or drop `user_id`? (13.4, item 4)
+- [ ] Named volume, or a visible `db/` directory? (13.3, item 20)
