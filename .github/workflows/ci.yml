@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The frontend and Dockerfile are not built yet; their jobs start once they exist.
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      frontend: ${{ steps.find.outputs.frontend }}
+      docker: ${{ steps.find.outputs.docker }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: find
+        run: |
+          [ -f frontend/package.json ] && frontend=true || frontend=false
+          [ -f Dockerfile ] && docker=true || docker=false
+          echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
+          echo "docker=$docker" >> "$GITHUB_OUTPUT"
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      UV_PYTHON: "3.12"
+      LLM_MOCK: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --locked --extra dev
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync pytest --cov=app
+
+  frontend:
+    needs: detect
+    if: needs.detect.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run lint --if-present
+      - run: npm test --if-present
+      - run: npm run build
+
+  docker:
+    needs: detect
+    if: needs.detect.outputs.docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t finally .
+      - name: Start the container and check its health
+        run: |
+          docker run -d --name finally -p 8000:8000 -e LLM_MOCK=true finally
+          curl --fail --silent --show-error --max-time 5 \
+            --retry 15 --retry-delay 2 --retry-all-errors \
+            http://localhost:8000/api/health
+      - if: failure()
+        run: docker logs finally
