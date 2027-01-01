@@ -211,3 +211,5 @@ finally.db*
 node_modules/
 .next/
 /frontend/out/
+.claude/settings.local.json
+planning/REVIEW.md
