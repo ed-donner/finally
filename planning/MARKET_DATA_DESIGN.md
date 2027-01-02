@@ -2,13 +2,13 @@
 
 Design and code for the market data subsystem in `backend/app/market/`: the unified API, the GBM simulator, the Massive REST client, the price cache and the SSE stream.
 
-**Status.** A first version of this subsystem is already in the repo (see `MARKET_DATA_SUMMARY.md`). This document is the target design. It keeps that architecture and public API, and adds the fixes in [section 1](#1-what-changes-from-the-current-code). It supersedes `archive/MARKET_DATA_DESIGN.md`.
+**Status.** Implemented in `backend/`. It keeps the architecture and public API of the first version and adds the fixes in [section 1](#1-what-changed-from-the-first-version). It supersedes `archive/MARKET_DATA_DESIGN.md`.
 
-**Verification.** The modules and tests below are complete files unless marked as an excerpt. They were run together in a scratch copy of `backend/` against `massive` 2.2.0: 92 tests pass, `ruff check` is clean, and `app/main.py` streams prices under uvicorn. Massive was exercised through its real Python client against a local HTTP server, not against the live API. The code marked *illustrative* (section 10) has not been run.
+**Verification.** The modules and tests below are complete files unless marked as an excerpt. They were run together against `massive` 2.2.0: 92 tests pass, `ruff check` is clean, and `app/main.py` streams prices under uvicorn. Massive was exercised through its real Python client against a local HTTP server, not against the live API. The code marked *illustrative* (section 10) has not been run.
 
 ## Contents
 
-1. [What changes from the current code](#1-what-changes-from-the-current-code)
+1. [What changed from the first version](#1-what-changed-from-the-first-version)
 2. [Architecture](#2-architecture)
 3. [Data model: `models.py`](#3-data-model-modelspy)
 4. [Price cache: `cache.py`](#4-price-cache-cachepy)
@@ -25,11 +25,11 @@ Design and code for the market data subsystem in `backend/app/market/`: the unif
 
 ---
 
-## 1. What changes from the current code
+## 1. What changed from the first version
 
-### Bugs: Massive mode currently delivers no prices
+### Bugs: Massive mode delivered no prices
 
-Both were reproduced with the real client. The existing tests miss them because they use `MagicMock`, which accepts any attribute name, and patch out the HTTP call.
+Both were reproduced with the real client. The original tests missed them because they used `MagicMock`, which accepts any attribute name, and patched out the HTTP call. The tables describe the first version's behavior.
 
 | # | Problem | Fix |
 |---|---|---|

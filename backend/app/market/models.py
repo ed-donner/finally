@@ -6,6 +6,11 @@ import time
 from dataclasses import dataclass, field
 
 
+def normalize_ticker(ticker: str) -> str:
+    """Canonical ticker form used as the key everywhere: '  aapl ' -> 'AAPL'."""
+    return ticker.strip().upper()
+
+
 @dataclass(frozen=True, slots=True)
 class PriceUpdate:
     """Immutable snapshot of a single ticker's price at a point in time."""
@@ -14,6 +19,7 @@ class PriceUpdate:
     price: float
     previous_price: float
     timestamp: float = field(default_factory=time.time)  # Unix seconds
+    reference_price: float | None = None  # Baseline for the daily change %
 
     @property
     def change(self) -> float:
@@ -36,6 +42,13 @@ class PriceUpdate:
             return "down"
         return "flat"
 
+    @property
+    def day_change_percent(self) -> float:
+        """Percentage change from the reference price (previous close / session start)."""
+        if not self.reference_price:
+            return 0.0
+        return round((self.price - self.reference_price) / self.reference_price * 100, 4)
+
     def to_dict(self) -> dict:
         """Serialize for JSON / SSE transmission."""
         return {
@@ -46,4 +59,5 @@ class PriceUpdate:
             "change": self.change,
             "change_percent": self.change_percent,
             "direction": self.direction,
+            "day_change_percent": self.day_change_percent,
         }
