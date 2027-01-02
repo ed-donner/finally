@@ -39,7 +39,7 @@ uv run pytest -v
 
 ## Environment Variables
 
-- `MASSIVE_API_KEY` - Optional. If set, use real market data from Massive API. If not set, use the built-in simulator.
+- `MASSIVE_API_KEY` - Optional. If set, use real market data from Massive API (requires a paid plan, Starter or above). If not set, use the built-in simulator.
 
 ## Development
 

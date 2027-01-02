@@ -11,6 +11,7 @@ import numpy as np
 
 from .cache import PriceCache
 from .interface import MarketDataSource
+from .models import normalize_ticker
 from .seed_prices import (
     CORRELATION_GROUPS,
     CROSS_GROUP_CORR,
@@ -39,7 +40,7 @@ class GBMSimulator:
         Z      = correlated standard normal random variable
 
     The tiny dt (~8.5e-8 for 500ms ticks over 252 trading days * 6.5h/day)
-    produces sub-cent moves per tick that accumulate naturally over time.
+    produces moves of roughly a cent per tick that accumulate naturally over time.
     """
 
     # 500ms expressed as a fraction of a trading year
@@ -185,7 +186,7 @@ class GBMSimulator:
         tech = CORRELATION_GROUPS["tech"]
         finance = CORRELATION_GROUPS["finance"]
 
-        # TSLA is in tech set but behaves independently
+        # TSLA behaves independently of every sector
         if t1 == "TSLA" or t2 == "TSLA":
             return TSLA_CORR
 
@@ -217,6 +218,7 @@ class SimulatorDataSource(MarketDataSource):
         self._task: asyncio.Task | None = None
 
     async def start(self, tickers: list[str]) -> None:
+        tickers = [normalize_ticker(t) for t in tickers]
         self._sim = GBMSimulator(
             tickers=tickers,
             event_probability=self._event_prob,
@@ -240,7 +242,8 @@ class SimulatorDataSource(MarketDataSource):
         logger.info("Simulator stopped")
 
     async def add_ticker(self, ticker: str) -> None:
-        if self._sim:
+        ticker = normalize_ticker(ticker)
+        if self._sim and ticker not in self._sim.get_tickers():
             self._sim.add_ticker(ticker)
             # Seed cache immediately so the ticker has a price right away
             price = self._sim.get_price(ticker)
@@ -249,6 +252,7 @@ class SimulatorDataSource(MarketDataSource):
             logger.info("Simulator: added ticker %s", ticker)
 
     async def remove_ticker(self, ticker: str) -> None:
+        ticker = normalize_ticker(ticker)
         if self._sim:
             self._sim.remove_ticker(ticker)
         self._cache.remove(ticker)

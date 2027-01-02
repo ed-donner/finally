@@ -1,6 +1,8 @@
 # Market Data Backend — Summary
 
-**Status:** Complete, tested, reviewed, all issues resolved.
+**Status:** Complete and tested. Revised after the original review: see `MARKET_DATA_DESIGN.md` for the current design, including fixes to Massive mode, which previously returned no prices. Massive has been tested against a local fake server, not the live API, and needs a plan that includes snapshots (not the free one).
+
+The test counts and review notes below describe the first version; the suite now has 105 tests and 99% line coverage.
 
 ## What Was Built
 
