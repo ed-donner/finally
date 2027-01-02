@@ -4,7 +4,7 @@ Design and code for the market data subsystem in `backend/app/market/`: the unif
 
 **Status.** Implemented in `backend/`. It keeps the architecture and public API of the first version and adds the fixes in [section 1](#1-what-changed-from-the-first-version). It supersedes `archive/MARKET_DATA_DESIGN.md`.
 
-**Verification.** The modules and tests below are complete files unless marked as an excerpt. They were run together against `massive` 2.2.0: 92 tests pass, `ruff check` is clean, and `app/main.py` streams prices under uvicorn. Massive was exercised through its real Python client against a local HTTP server, not against the live API. The code marked *illustrative* (section 10) has not been run.
+**Verification.** The modules and tests below are complete files unless marked as an excerpt. They were run together against `massive` 2.2.0: all tests pass, `ruff check` is clean, and `app/main.py` streams prices under uvicorn. Massive was exercised through its real Python client against a local HTTP server, not against the live API. The code marked *illustrative* (section 10) has not been run.
 
 ## Contents
 
@@ -1564,6 +1564,8 @@ async def test_simulator_normalizes_tickers():
     assert "PYPL" not in cache
     await source.stop()
 ```
+
+Two further files are not reproduced here: `tests/market/test_resilience.py` (loops survive errors, poll interval setting, client disconnect) and `tests/test_main.py` (startup, shutdown and route order).
 
 The other existing test files pass unmodified. Run everything with:
 
