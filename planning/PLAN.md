@@ -125,8 +125,12 @@ finally/
 OPENROUTER_API_KEY=your-openrouter-api-key-here
 
 # Optional: Massive (Polygon.io) API key for real market data
+# Requires a paid plan (Starter or above); free keys return no prices
 # If not set, the built-in market simulator is used (recommended for most users)
 MASSIVE_API_KEY=
+
+# Optional: seconds between Massive polls (default 15)
+MASSIVE_POLL_INTERVAL=
 
 # Optional: Set to "true" for deterministic mock LLM responses (testing)
 LLM_MOCK=false
@@ -158,10 +162,11 @@ Both the simulator and the Massive client implement the same abstract interface.
 
 ### Massive API (Optional)
 
-- REST API polling (not WebSocket) — simpler, works on all tiers
+- REST API polling (not WebSocket) — simpler, works on all paid plans
 - Polls for the union of all watched tickers on a configurable interval
-- Free tier (5 calls/min): poll every 15 seconds
-- Paid tiers: poll every 2-15 seconds depending on tier
+- Requires a paid plan (Starter or above): the free Basic plan does not include the snapshot endpoint, so free keys return no prices — use the simulator instead
+- Default: poll every 15 seconds; override with `MASSIVE_POLL_INTERVAL`
+- Suggested: 2-15 seconds depending on plan (Starter and Developer data is 15 minutes delayed; Advanced is real time)
 - Parses REST response into the same format as the simulator
 
 ### Shared Price Cache

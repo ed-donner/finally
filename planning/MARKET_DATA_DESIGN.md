@@ -21,7 +21,7 @@ Design and code for the market data subsystem in `backend/app/market/`: the unif
 11. [Tests](#11-tests)
 12. [Configuration](#12-configuration)
 13. [Failure modes](#13-failure-modes)
-14. [Open decisions](#14-open-decisions)
+14. [Open decision](#14-open-decision)
 
 ---
 
@@ -855,7 +855,7 @@ The Python client renames these fields. The names below were checked in the `mas
 | Developer | 15 minutes delayed | Yes | 5-15s |
 | Advanced | Real time | Yes | 2-5s |
 
-**This contradicts PLAN.md section 6**, which expects the free tier to work at a 15s interval. A free key will fail every poll and show no prices. See [section 14](#14-open-decisions).
+**A free key will fail every poll and show no prices.** The failure is logged. There is no automatic fallback to the simulator, because simulated prices would look real to someone who configured a key.
 
 Plan details come from search results for the [snapshot docs](https://massive.com/docs/rest/stocks/snapshots/full-market-snapshot) and the [pricing page](https://massive.com/pricing). Those pages could not be opened directly from the development environment, so confirm them before buying a plan.
 
@@ -1604,7 +1604,6 @@ uv run --extra dev pytest
 
 ---
 
-## 14. Open decisions
+## 14. Open decision
 
-1. **Free Massive keys.** They cannot use the snapshot endpoint. This design logs the failure and shows no prices. Recommendation: correct PLAN.md section 6 and the README to say that Massive needs a Starter plan or above. Falling back to the simulator automatically is not recommended, because simulated prices would look real to someone who configured a key.
-2. **Validating new tickers.** The simulator accepts any string as a ticker. Recommendation: have `POST /api/watchlist` reject anything that does not match `^[A-Z][A-Z.]{0,9}$`. That bounds junk from users and the LLM, but does not prove that a symbol exists.
+**Validating new tickers.** The simulator accepts any string as a ticker. Recommendation: have `POST /api/watchlist` reject anything that does not match `^[A-Z][A-Z.]{0,9}$`. That bounds junk from users and the LLM, but does not prove that a symbol exists.
